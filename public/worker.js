@@ -1,4 +1,4 @@
-importScripts('./schedule-core.js?v=4');
+importScripts('./schedule-core.js?v=5');
 
 self.onmessage = function (e) {
     const { coursesSections, options } = e.data || {};

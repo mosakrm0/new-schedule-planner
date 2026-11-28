@@ -3,6 +3,12 @@ const {
     DAY_ORDER,
     CALENDAR_DAY_ORDER,
     normalizeAr,
+    cleanCourseName,
+    getCourseName,
+    getCourseCode,
+    getDept,
+    getCourseKey,
+    buildCourseCatalog,
     getSectionMode,
     isBlendedSection,
     isOnlineSection,
@@ -45,6 +51,7 @@ let allSections = [];
 let coursesByKey = {};
 let courseMetaByKey = {};
 let coursesByDept = {};
+let aliasKeyToCanonical = {};
 let selectedCourses = new Set();
 let currentPage = 1;
 let currentSchedules = [];
@@ -168,32 +175,6 @@ function normalizeCSVRow(row) {
         out[k] = row[key];
     }
     return out;
-}
-
-function getCourseName(section) {
-    const name = String(section['اسم المادة'] || '').trim();
-    if (name && !/^\d+$/.test(name)) return name;
-    const keys = Object.keys(section).filter(k => !k.startsWith('_'));
-    if (keys.length >= 3) {
-        const third = String(section[keys[2]] || '').trim();
-        if (third && !/^\d+$/.test(third)) return third;
-    }
-    return '';
-}
-
-function getCourseCode(section) {
-    return String(section['رقم المادة'] || '').trim();
-}
-
-function getDept(section) {
-    return String(section['القسم'] || 'أخرى').trim() || 'أخرى';
-}
-
-function getCourseKey(section) {
-    const code = getCourseCode(section);
-    const name = getCourseName(section);
-    const dept = getDept(section);
-    return code ? `${code}::${dept}` : `${name}::${dept}`;
 }
 
 function getCourseCredits(courseKey) {
@@ -346,51 +327,44 @@ async function loadCSV(forceRevalidate) {
 
         allSections.forEach(section => parseSectionSlots(section));
 
-        coursesByKey = {};
-        courseMetaByKey = {};
-        allSections.forEach(section => {
-            const name = getCourseName(section);
-            if (!name) return;
-            const code = getCourseCode(section);
-            const dept = getDept(section);
-            const key = getCourseKey(section);
-            section._courseKey = key;
-            section._courseName = name;
-            if (!coursesByKey[key]) {
-                coursesByKey[key] = [];
-                courseMetaByKey[key] = { key, code, name, dept };
-            }
-            coursesByKey[key].push(section);
-        });
+        const catalog = buildCourseCatalog(allSections);
+        coursesByKey = catalog.coursesByKey;
+        courseMetaByKey = catalog.courseMetaByKey;
+        coursesByDept = catalog.coursesByDept;
+        aliasKeyToCanonical = catalog.aliasKeyToCanonical;
 
-        coursesByDept = {};
-        Object.keys(coursesByKey).forEach(key => {
-            const dept = courseMetaByKey[key].dept;
-            if (!coursesByDept[dept]) coursesByDept[dept] = [];
-            coursesByDept[dept].push(key);
-        });
-        Object.keys(coursesByDept).forEach(dept => {
-            coursesByDept[dept].sort((a, b) => {
-                const nameA = courseMetaByKey[a]?.name || a;
-                const nameB = courseMetaByKey[b]?.name || b;
-                const cmp = nameA.localeCompare(nameB, 'ar');
-                if (cmp !== 0) return cmp;
-                return (courseMetaByKey[a]?.code || '').localeCompare(courseMetaByKey[b]?.code || '');
-            });
-        });
-
-        // Migrate legacy name-only selections from localStorage and prune invalid keys
+        // Migrate legacy name-only selections or collapsed alias keys from localStorage and prune invalid/duplicate-name keys
         let selectionChanged = false;
         const migrated = new Set();
+        const seenNormNames = new Set();
         for (const item of selectedCourses) {
+            let resolvedKey = null;
             if (coursesByKey[item]) {
-                migrated.add(item);
+                resolvedKey = item;
+            } else if (aliasKeyToCanonical[item] && coursesByKey[aliasKeyToCanonical[item]]) {
+                resolvedKey = aliasKeyToCanonical[item];
+                selectionChanged = true;
             } else {
                 selectionChanged = true;
-                const matches = Object.keys(courseMetaByKey).filter(k => courseMetaByKey[k].name === item);
-                if (matches.length > 0) {
-                    migrated.add(matches[0]);
+                const cleanedItem = cleanCourseName(item);
+                const normItem = normalizeAr(cleanedItem);
+                const exactMatches = Object.keys(courseMetaByKey).filter(k => courseMetaByKey[k].name === cleanedItem);
+                const normMatches = exactMatches.length > 0
+                    ? exactMatches
+                    : Object.keys(courseMetaByKey).filter(k => courseMetaByKey[k].normName === normItem);
+                if (normMatches.length > 0) {
+                    resolvedKey = normMatches[0];
                 }
+            }
+
+            if (resolvedKey) {
+                const normName = courseMetaByKey[resolvedKey]?.normName;
+                if (normName && seenNormNames.has(normName)) {
+                    selectionChanged = true;
+                    continue;
+                }
+                if (normName) seenNormNames.add(normName);
+                migrated.add(resolvedKey);
             }
         }
         selectedCourses = migrated;
@@ -457,9 +431,9 @@ function formatTimeSlotsHTML(section) {
 // =================== Stats & Metadata ===================
 function updateStats() {
     document.getElementById('totalCoursesCount').textContent = Object.keys(coursesByKey).length;
-    document.getElementById('totalSectionsCount').textContent = allSections.length;
-    const depts = new Set(allSections.map(s => getDept(s)).filter(Boolean));
-    document.getElementById('totalDeptsCount').textContent = depts.size;
+    const totalSections = Object.values(coursesByKey).reduce((sum, secs) => sum + secs.length, 0);
+    document.getElementById('totalSectionsCount').textContent = totalSections;
+    document.getElementById('totalDeptsCount').textContent = Object.keys(coursesByDept).length;
 }
 
 function showLastUpdate(dateOrStr) {
@@ -555,6 +529,7 @@ function renderCourseList(filter = '') {
         hasInitializedAccordion = true;
     }
 
+    const selectedByNormName = getSelectedByNormName();
     const fragment = document.createDocumentFragment();
 
     depts.forEach(dept => {
@@ -563,8 +538,11 @@ function renderCourseList(filter = '') {
             courseKeys = courseKeys.filter(key => {
                 const meta = courseMetaByKey[key];
                 if (!meta) return false;
+                const codes = Array.isArray(meta.codes) && meta.codes.length > 0
+                    ? meta.codes
+                    : (meta.code ? [meta.code] : []);
                 return normalizeAr(meta.name).includes(normFilter)
-                    || (rawFilterLower && meta.code.toLowerCase().includes(rawFilterLower));
+                    || (rawFilterLower && codes.some(c => c.toLowerCase().includes(rawFilterLower)));
             });
         }
         if (courseKeys.length === 0) return;
@@ -605,9 +583,13 @@ function renderCourseList(filter = '') {
             const openCount = sections.filter(s => !isClosedSection(s)).length;
             const isSelected = selectedCourses.has(key);
             const noOpen = userPrefs.openOnly && openCount === 0;
+            const conflictingKey = (!isSelected && meta.normName) ? selectedByNormName.get(meta.normName) : null;
 
             const item = document.createElement('div');
-            item.className = 'course-item' + (isSelected ? ' selected' : '') + (noOpen ? ' all-closed' : '');
+            item.className = 'course-item'
+                + (isSelected ? ' selected' : '')
+                + (noOpen ? ' all-closed' : '')
+                + (conflictingKey ? ' duplicate-selected' : '');
             item.dataset.courseKey = key;
             item.setAttribute('tabindex', '0');
             item.setAttribute('role', 'checkbox');
@@ -617,10 +599,30 @@ function renderCourseList(filter = '') {
                 ? `${openCount}/${sections.length} متاحة`
                 : `${sections.length} شعب`;
 
+            let codeHtml = '';
+            if (meta.codes && meta.codes.length > 1) {
+                const label = `${meta.code} (+${meta.codes.length - 1})`;
+                const titleAttr = `أرقام المادة المتطابقة: ${meta.codes.join(' / ')}`;
+                codeHtml = `<span class="course-code" title="${esc(titleAttr)}">${esc(label)}</span>`;
+            } else if (meta.code) {
+                const cls = meta.hasSiblingPlan ? 'course-code course-code-dup' : 'course-code';
+                const titleAttr = meta.hasSiblingPlan ? ' title="رقم مادة لخطة دراسية مختلفة"' : '';
+                codeHtml = `<span class="${cls}"${titleAttr}>${esc(meta.code)}</span>`;
+            }
+
+            const creditsHtml = meta.credits > 0
+                ? `<span class="course-credits">${esc(meta.credits)} س.</span>`
+                : '';
+
             item.innerHTML = `
                 <span class="custom-checkbox" aria-hidden="true"></span>
-                <span class="course-name">${esc(meta.name)}</span>
-                ${meta.code ? `<span class="course-code">${esc(meta.code)}</span>` : ''}
+                <span class="course-info">
+                    <span class="course-name">${esc(meta.name)}</span>
+                    <span class="course-meta">
+                        ${codeHtml}
+                        ${creditsHtml}
+                    </span>
+                </span>
                 <span class="course-sections-count">${esc(countText)}</span>`;
             item.addEventListener('click', () => toggleCourse(item, key));
             item.addEventListener('keydown', e => {
@@ -653,24 +655,63 @@ function updateSelectedCountUI() {
     document.getElementById('btnGenerate').disabled = count === 0;
 }
 
-function syncCourseCheckboxDOM(courseKey, isSelected) {
-    document.querySelectorAll('.course-item').forEach(node => {
-        if (node.dataset.courseKey === courseKey) {
-            node.classList.toggle('selected', isSelected);
-            node.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+function getSelectedByNormName() {
+    const map = new Map();
+    selectedCourses.forEach(key => {
+        const normName = courseMetaByKey[key]?.normName;
+        if (normName && !map.has(normName)) {
+            map.set(normName, key);
         }
+    });
+    return map;
+}
+
+function findSelectedDuplicateByName(courseKey) {
+    const targetNorm = courseMetaByKey[courseKey]?.normName;
+    if (!targetNorm) return null;
+    for (const existingKey of selectedCourses) {
+        if (existingKey === courseKey) continue;
+        if (courseMetaByKey[existingKey]?.normName === targetNorm) {
+            return existingKey;
+        }
+    }
+    return null;
+}
+
+function syncAllCourseItemStates() {
+    const selectedByNormName = getSelectedByNormName();
+    document.querySelectorAll('.course-item').forEach(node => {
+        const key = node.dataset.courseKey;
+        const isSelected = selectedCourses.has(key);
+        const normName = courseMetaByKey[key]?.normName;
+        const isDupSelected = Boolean(!isSelected && normName && selectedByNormName.has(normName));
+        node.classList.toggle('selected', isSelected);
+        node.classList.toggle('duplicate-selected', isDupSelected);
+        node.setAttribute('aria-checked', isSelected ? 'true' : 'false');
     });
 }
 
 function toggleCourse(el, courseKey) {
     const willSelect = !selectedCourses.has(courseKey);
     if (willSelect) {
+        const existingKey = findSelectedDuplicateByName(courseKey);
+        if (existingKey) {
+            const meta = courseMetaByKey[courseKey];
+            const existingMeta = courseMetaByKey[existingKey];
+            const courseName = meta?.name || courseKey;
+            const existingCode = existingMeta?.code || existingKey;
+            const deptNote = existingMeta?.dept && meta?.dept && existingMeta.dept !== meta.dept
+                ? ` (${existingMeta.dept})`
+                : '';
+            showToast(`تم اختيار «${courseName}» مسبقاً برقم المادة ${existingCode}${deptNote} — أزلها أولاً لاختيار رقم مادة آخر`, 4000);
+            return;
+        }
         selectedCourses.add(courseKey);
     } else {
         selectedCourses.delete(courseKey);
     }
     resultsStale = true;
-    syncCourseCheckboxDOM(courseKey, willSelect);
+    syncAllCourseItemStates();
     updateSelectedCountUI();
     renderSelectedPanel();
     saveSelectionsToStorage();
@@ -721,9 +762,18 @@ function renderSelectedPanel() {
     container.innerHTML = '';
     [...selectedCourses].forEach(key => {
         const meta = courseMetaByKey[key];
-        const label = meta ? (meta.code ? `${meta.name} (${meta.code})` : meta.name) : key;
+        let label = key;
+        if (meta) {
+            const codeLabel = meta.codes && meta.codes.length > 1
+                ? `${meta.code} +${meta.codes.length - 1}`
+                : meta.code;
+            label = codeLabel ? `${meta.name} (${codeLabel})` : meta.name;
+        }
         const span = document.createElement('span');
         span.className = 'selected-tag';
+        if (meta?.codes && meta.codes.length > 1) {
+            span.title = `أرقام المادة المتطابقة: ${meta.codes.join(' / ')}`;
+        }
         span.appendChild(document.createTextNode(label));
 
         const removeBtn = document.createElement('button');
@@ -741,7 +791,7 @@ function removeCourse(key) {
     selectedCourses.delete(key);
     resultsStale = true;
     updateSelectedCountUI();
-    syncCourseCheckboxDOM(key, false);
+    syncAllCourseItemStates();
     renderSelectedPanel();
     saveSelectionsToStorage();
 }
@@ -810,7 +860,7 @@ function generateSchedules() {
     const btnGenerate = document.getElementById('btnGenerate');
     btnGenerate.disabled = true;
 
-    scheduleWorker = new Worker('./worker.js?v=4');
+    scheduleWorker = new Worker('./worker.js?v=5');
     scheduleWorker.postMessage({
         coursesSections,
         options: {
@@ -1066,10 +1116,19 @@ function renderResults() {
                     ? 'مدمج'
                     : 'وجاهي';
             const closedBadge = closed ? '<span class="mode-badge closed">مغلقة</span>' : '';
-            const courseName = getCourseName(section) || String(section['اسم المادة'] || '').trim();
+            const courseName = cleanCourseName(getCourseName(section) || String(section['اسم المادة'] || '').trim());
             const courseCode = getCourseCode(section);
+            const meta = section._courseKey ? courseMetaByKey[section._courseKey] : null;
+            let codeBadgeHtml = '';
+            if (meta?.codes && meta.codes.length > 1) {
+                const codeText = `${meta.code} (+${meta.codes.length - 1})`;
+                const codeTitle = `أرقام المادة المتطابقة: ${meta.codes.join(' / ')}`;
+                codeBadgeHtml = `<span class="section-course-code" title="${esc(codeTitle)}">${esc(codeText)}</span>`;
+            } else if (courseCode) {
+                codeBadgeHtml = `<span class="section-course-code">${esc(courseCode)}</span>`;
+            }
             row.innerHTML = `
-                <span class="section-course-name">${esc(courseName)}${courseCode ? `<span class="section-course-code">${esc(courseCode)}</span>` : ''}</span>
+                <span class="section-course-name">${esc(courseName)}${codeBadgeHtml}</span>
                 <span class="section-num" data-label="الشعبة">${esc(section['ش.'])}</span>
                 <span class="section-hours" data-label="الساعات">${esc(section['س.'] || '—')}</span>
                 <span class="section-time" data-label="الوقت">${formatTimeSlotsHTML(section)}</span>

@@ -461,12 +461,177 @@
         };
     }
 
+    function cleanCourseName(name) {
+        return String(name || '').replace(/[ـ]/g, '').replace(/\s+/g, ' ').trim();
+    }
+
+    function getCourseName(section) {
+        if (!section || typeof section !== 'object') return '';
+        const name = cleanCourseName(section['اسم المادة']);
+        if (name && !/^\d+$/.test(name)) return name;
+        const keys = Object.keys(section).filter(k => !k.startsWith('_'));
+        if (keys.length >= 3) {
+            const third = cleanCourseName(section[keys[2]]);
+            if (third && !/^\d+$/.test(third)) return third;
+        }
+        return '';
+    }
+
+    function getCourseCode(section) {
+        return String(section?.['رقم المادة'] || '').trim();
+    }
+
+    function getDept(section) {
+        return String(section?.['القسم'] || 'أخرى').trim() || 'أخرى';
+    }
+
+    function getCourseKey(section) {
+        const code = getCourseCode(section);
+        const name = getCourseName(section);
+        const dept = getDept(section);
+        return code ? `${code}::${dept}` : `${name}::${dept}`;
+    }
+
+    function getSectionScheduleSignature(section) {
+        const slots = Array.isArray(section._parsedSlots) ? section._parsedSlots : [];
+        let slotsSig;
+        if (slots.length > 0) {
+            slotsSig = slots.map(slot => {
+                const sortedDays = [...(slot.days || [])].sort(
+                    (a, b) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b)
+                );
+                return `${sortedDays.join('')}:${slot.start}-${slot.end}`;
+            }).sort().join('|');
+        } else {
+            slotsSig = String(section['الاوقات'] || '').replace(/\s+/g, ' ').trim();
+        }
+        const status = isClosedSection(section) ? 'closed' : 'open';
+        const mode = section._mode || getSectionMode(section);
+        const hours = String(section['س.'] || '').trim();
+        return `${slotsSig}#${status}#${mode}#${hours}`;
+    }
+
+    function buildCourseCatalog(sections) {
+        const rawByKey = new Map();
+
+        (sections || []).forEach(section => {
+            if (!section || typeof section !== 'object') return;
+            if (!Array.isArray(section._parsedSlots)) {
+                parseSectionSlots(section);
+            }
+            const name = getCourseName(section);
+            if (!name) return;
+            const code = getCourseCode(section);
+            const dept = getDept(section);
+            const key = code ? `${code}::${dept}` : `${name}::${dept}`;
+
+            if (!rawByKey.has(key)) {
+                const hrs = parseFloat(String(section['س.'] || '').trim());
+                rawByKey.set(key, {
+                    key,
+                    code,
+                    name,
+                    normName: normalizeAr(name),
+                    dept,
+                    credits: Number.isFinite(hrs) ? hrs : 0,
+                    sections: []
+                });
+            }
+            rawByKey.get(key).sections.push(section);
+        });
+
+        const collapseGroups = new Map();
+        for (const entry of rawByKey.values()) {
+            if (entry.normName && entry.sections.length > 0) {
+                const sigSet = new Set(entry.sections.map(getSectionScheduleSignature));
+                const scheduleSig = [...sigSet].sort().join(';;');
+                const collapseKey = `${entry.dept}||${entry.normName}||${entry.credits}||${scheduleSig}`;
+                if (!collapseGroups.has(collapseKey)) collapseGroups.set(collapseKey, []);
+                collapseGroups.get(collapseKey).push(entry);
+            } else {
+                collapseGroups.set(`__unique__${entry.key}`, [entry]);
+            }
+        }
+
+        const coursesByKey = {};
+        const courseMetaByKey = {};
+        const aliasKeyToCanonical = {};
+
+        for (const group of collapseGroups.values()) {
+            group.sort((a, b) => a.code.localeCompare(b.code) || a.key.localeCompare(b.key));
+            const canonical = group[0];
+            const canonicalKey = canonical.key;
+            const codes = [...new Set(group.map(e => e.code).filter(Boolean))];
+            const aliasKeys = group.map(e => e.key);
+
+            aliasKeys.forEach(k => {
+                aliasKeyToCanonical[k] = canonicalKey;
+            });
+
+            canonical.sections.forEach(sec => {
+                sec._courseKey = canonicalKey;
+                sec._courseName = canonical.name;
+            });
+
+            coursesByKey[canonicalKey] = canonical.sections;
+            courseMetaByKey[canonicalKey] = {
+                key: canonicalKey,
+                code: canonical.code,
+                codes,
+                aliasKeys,
+                name: canonical.name,
+                normName: canonical.normName,
+                dept: canonical.dept,
+                credits: canonical.credits,
+                hasSiblingPlan: false
+            };
+        }
+
+        const deptNameCounts = new Map();
+        Object.values(courseMetaByKey).forEach(meta => {
+            if (!meta.normName) return;
+            const dn = `${meta.dept}||${meta.normName}`;
+            deptNameCounts.set(dn, (deptNameCounts.get(dn) || 0) + 1);
+        });
+        Object.values(courseMetaByKey).forEach(meta => {
+            if (!meta.normName) return;
+            const dn = `${meta.dept}||${meta.normName}`;
+            meta.hasSiblingPlan = (deptNameCounts.get(dn) || 0) > 1;
+        });
+
+        const coursesByDept = {};
+        Object.keys(coursesByKey).forEach(key => {
+            const dept = courseMetaByKey[key].dept;
+            if (!coursesByDept[dept]) coursesByDept[dept] = [];
+            coursesByDept[dept].push(key);
+        });
+        Object.keys(coursesByDept).forEach(dept => {
+            coursesByDept[dept].sort((a, b) => {
+                const metaA = courseMetaByKey[a];
+                const metaB = courseMetaByKey[b];
+                const normA = metaA?.normName || a;
+                const normB = metaB?.normName || b;
+                const cmp = normA.localeCompare(normB, 'ar');
+                if (cmp !== 0) return cmp;
+                return (metaA?.code || '').localeCompare(metaB?.code || '');
+            });
+        });
+
+        return { coursesByKey, courseMetaByKey, coursesByDept, aliasKeyToCanonical };
+    }
+
     return {
         DAY_CHARS,
         DAY_FULL,
         DAY_ORDER,
         CALENDAR_DAY_ORDER,
         normalizeAr,
+        cleanCourseName,
+        getCourseName,
+        getCourseCode,
+        getDept,
+        getCourseKey,
+        buildCourseCatalog,
         to24,
         getSectionMode,
         isBlendedSection,

@@ -13,7 +13,9 @@ const {
     mergeDayIntervals,
     scoreSchedule,
     filterCourseSections,
-    solveSchedules
+    solveSchedules,
+    cleanCourseName,
+    buildCourseCatalog
 } = require('../public/schedule-core');
 
 function makeSection(courseName, secNo, times, status = 'متاحة', room = 'قاعة 1') {
@@ -219,4 +221,67 @@ test('solveSchedules terminates on timeout even when zero valid schedules exist'
     const res = solveSchedules(courses, { timeLimitMs: 1 });
     assert.equal(res.totalFound, 0);
     assert.ok(res.conflictReason === 'pairwise' || res.conflictReason === 'timeout');
+});
+
+test('cleanCourseName strips tatweel and collapses spaces while preserving Arabic letters', () => {
+    assert.equal(cleanCourseName('  الثقــافة   الاسلامية  '), 'الثقافة الاسلامية');
+    assert.equal(cleanCourseName('إحصـاء  وإحتمالات'), 'إحصاء وإحتمالات');
+    assert.equal(cleanCourseName(null), '');
+});
+
+test('buildCourseCatalog keeps distinct plan codes separate, collapses identical duplicates, and sorts by normalized name', () => {
+    const rawSections = [
+        // Distinct study-plan codes for same course in same dept (different schedules)
+        { 'القسم': 'العلوم الأساسية', 'رقم المادة': '30202101', 'اسم المادة': 'التفاضل والتكامل (1)', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ن ث 09:00 10:00', 'القاعات': '101', 'الحالة': 'متاحة', 'ملاحظات': '' },
+        { 'القسم': 'العلوم الأساسية', 'رقم المادة': '71602131', 'اسم المادة': 'التفـاضل والتكامل (1)', 'س.': '3', 'ش.': '1', 'الاوقات': 'ن ر 11:00 12:30', 'القاعات': '102', 'الحالة': 'متاحة', 'ملاحظات': '' },
+
+        // Same name & schedule in same dept, but DIFFERENT credit hours -> must stay separate
+        { 'القسم': 'الهندسة المدنية', 'رقم المادة': '020112235', 'اسم المادة': 'الميكانيكا الانشائية', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ن ث ر 11:30 01:00', 'القاعات': '1026', 'الحالة': 'متاحة', 'ملاحظات': '' },
+        { 'القسم': 'الهندسة المدنية', 'رقم المادة': 'L60207260', 'اسم المادة': 'الميكانيكا الانشائية', 'س.': '2', 'ش.': '1', 'الاوقات': 'ح ن ث ر 11:30 01:00', 'القاعات': '1026', 'الحالة': 'متاحة', 'ملاحظات': '' },
+
+        // Same name & schedule in same dept, but DIFFERENT open/closed status -> must stay separate
+        { 'القسم': 'العلوم التربوية', 'رقم المادة': '022001113', 'اسم المادة': 'العمل الجماعي التطوعي', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ث 08:30 10:30', 'القاعات': '5ج', 'الحالة': 'متاحة', 'ملاحظات': '' },
+        { 'القسم': 'العلوم التربوية', 'رقم المادة': 'L61802142', 'اسم المادة': 'العمل الجماعي التطوعي', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ث 08:30 10:30', 'القاعات': '5ج', 'الحالة': 'مغلقة', 'ملاحظات': '' },
+
+        // Truly identical offerings in same dept (even with reordered || sub-slots & tatweel) -> must collapse
+        { 'القسم': 'العلوم التربوية', 'رقم المادة': 'L61901252', 'اسم المادة': 'أحكام المعاملات', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ث 12:00 02:00 || ن ر 12:00 01:00', 'القاعات': '8ب', 'الحالة': 'متاحة', 'ملاحظات': '' },
+        { 'القسم': 'العلوم التربوية', 'رقم المادة': '021501271', 'اسم المادة': 'احكام المعـاملات', 'س.': '3', 'ش.': '1', 'الاوقات': 'ن ر 12:00 01:00 || ح ث 12:00 02:00', 'القاعات': '8ب', 'الحالة': 'متاحة', 'ملاحظات': '' },
+
+        // Identical offering in a DIFFERENT dept -> must NOT collapse across departments
+        { 'القسم': 'قسم آخر', 'رقم المادة': '99901271', 'اسم المادة': 'احكام المعاملات', 'س.': '3', 'ش.': '1', 'الاوقات': 'ن ر 12:00 01:00 || ح ث 12:00 02:00', 'القاعات': '8ب', 'الحالة': 'متاحة', 'ملاحظات': '' }
+    ];
+
+    const catalog = buildCourseCatalog(rawSections);
+
+    // 1. Distinct plan codes stay separate and are marked hasSiblingPlan
+    assert.ok(catalog.coursesByKey['30202101::العلوم الأساسية']);
+    assert.ok(catalog.coursesByKey['71602131::العلوم الأساسية']);
+    assert.equal(catalog.courseMetaByKey['30202101::العلوم الأساسية'].hasSiblingPlan, true);
+    assert.equal(catalog.courseMetaByKey['71602131::العلوم الأساسية'].hasSiblingPlan, true);
+    assert.equal(catalog.courseMetaByKey['71602131::العلوم الأساسية'].name, 'التفاضل والتكامل (1)');
+
+    // 2. Different credit hours stay separate
+    assert.ok(catalog.coursesByKey['020112235::الهندسة المدنية']);
+    assert.ok(catalog.coursesByKey['L60207260::الهندسة المدنية']);
+
+    // 3. Different open/closed status stay separate
+    assert.ok(catalog.coursesByKey['022001113::العلوم التربوية']);
+    assert.ok(catalog.coursesByKey['L61802142::العلوم التربوية']);
+
+    // 4. Truly identical offerings collapse to sorted first code ('021501271') with alias mapping
+    const collapsedKey = '021501271::العلوم التربوية';
+    assert.ok(catalog.coursesByKey[collapsedKey]);
+    assert.equal(catalog.coursesByKey['L61901252::العلوم التربوية'], undefined);
+    assert.equal(catalog.aliasKeyToCanonical['L61901252::العلوم التربوية'], collapsedKey);
+    assert.deepEqual(catalog.courseMetaByKey[collapsedKey].codes, ['021501271', 'L61901252']);
+    assert.equal(catalog.coursesByKey[collapsedKey].length, 1);
+    assert.equal(catalog.courseMetaByKey[collapsedKey].hasSiblingPlan, false);
+
+    // 5. Different department stays separate
+    assert.ok(catalog.coursesByKey['99901271::قسم آخر']);
+
+    // 6. Sorted by normalized Arabic name inside department ('احكام المعاملات' before 'العمل الجماعي التطوعي')
+    const eduKeys = catalog.coursesByDept['العلوم التربوية'];
+    assert.equal(eduKeys[0], collapsedKey);
+    assert.equal(eduKeys[1], '022001113::العلوم التربوية');
 });
