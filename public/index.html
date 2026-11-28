@@ -8,7 +8,7 @@
     <meta name="description" content="بوابة تنظيم الجداول الجامعية لطلاب جامعة البلقاء التطبيقية">
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230b7a41'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' font-family='Arial' font-weight='bold' fill='%23fff'%3EB%3C/text%3E%3C/svg%3E">
     <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
-    <link rel="stylesheet" href="styles.css?v=5">
+    <link rel="stylesheet" href="styles.css?v=6">
 </head>
 
 <body>
@@ -192,8 +192,8 @@
                         </div>
                     </div>
 
-                    <div class="prefs-bar win-groupbox">
-                        <span class="win-groupbox-legend">خيارات التوليد والترتيب</span>
+                    <fieldset class="prefs-bar win-groupbox">
+                        <legend class="win-groupbox-legend">خيارات التوليد والترتيب</legend>
                         <div class="prefs-controls">
                             <label class="pref-field" for="sortModeSelect">
                                 <span>ترتيب النتائج:</span>
@@ -223,7 +223,7 @@
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    </fieldset>
 
                     <div class="main-layout">
                         <aside class="sidebar">
@@ -262,7 +262,7 @@
                                     <span class="selected-panel-empty">لم يتم اختيار مواد بعد</span>
                                 </div>
                             </div>
-                            <div class="results-area" id="resultsArea">
+                            <div class="results-area" id="resultsArea" aria-live="polite">
                                 <div class="empty-state" id="emptyState">
                                     <div class="empty-icon">
                                         <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -275,7 +275,7 @@
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    </fieldset>
                 </section>
             </main>
 
@@ -302,8 +302,8 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" integrity="sha512-dfX5uYVXzyU8+KHqj8bjo7UkOdg18PaOtpa48djpNbZHwExddghZ+ZmzWT06R5v6NSk3ZUfsH6FNEDepLx9hPQ==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha512-BNaRQnYJYiPSqHHDb58B0yaPfCu+Wgds8Gp/gU33kqBtgNS4tSPHuGibyoeqMV/TJlSKda6FXzoEyYGjTe+vXA==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
-    <script src="schedule-core.js?v=5" defer></script>
-    <script src="app.js?v=5" defer></script>
+    <script src="schedule-core.js?v=6" defer></script>
+    <script src="app.js?v=6" defer></script>
 </body>
 
 </html>

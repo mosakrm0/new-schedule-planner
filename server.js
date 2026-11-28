@@ -21,10 +21,13 @@ const {
 
 const app = express();
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'public', 'data');
-const META_PATH = path.join(DATA_DIR, 'metadata.json');
+let META_PATH = path.join(DATA_DIR, 'metadata.json');
 
-if (process.env.TRUST_PROXY === 'true') {
+const trustProxyEnv = (process.env.TRUST_PROXY || '').trim().toLowerCase();
+if (trustProxyEnv === 'true') {
     app.set('trust proxy', 1);
+} else if (/^\d+$/.test(trustProxyEnv) && Number.parseInt(trustProxyEnv, 10) > 0) {
+    app.set('trust proxy', Number.parseInt(trustProxyEnv, 10));
 }
 
 app.use(helmet({
@@ -51,6 +54,14 @@ const apiLimiter = rateLimit({
     legacyHeaders: false
 });
 
+// Block direct access to temporary atomic-write files
+app.use((req, res, next) => {
+    if (req.path.toLowerCase().endsWith('.tmp')) {
+        return res.status(404).end();
+    }
+    next();
+});
+
 if (process.env.DATA_DIR) {
     app.use('/data', express.static(DATA_DIR, {
         maxAge: '5m',
@@ -63,6 +74,8 @@ if (process.env.DATA_DIR) {
             }
         }
     }));
+    // Prevent falling through to stale bundled public/data when DATA_DIR is configured
+    app.use('/data', (req, res) => res.status(404).end());
 }
 
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -76,11 +89,12 @@ app.use(express.static(path.join(__dirname, 'public'), {
         } else if (ext === '.csv' || ext === '.json') {
             res.setHeader('Cache-Control', 'public, max-age=300');
         } else if (/\.(jpg|jpeg|png|gif|webp|woff2?)$/.test(filePath)) {
-            res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
         }
     }
 }));
 
+// Note: 10 of 12 BAU campus subdomains only serve plaintext HTTP upstream
 const SERVERS = [
     { key: 'center', name: 'كليات مركز الجامعة وكلية الأميرة رحمة الجامعية', url: 'https://app2.bau.edu.jo:7799/courses/actions/rmiMethod' },
     { key: 'fet', name: 'كلية الهندسة التكنولوجية', url: 'http://appserver.fet.edu.jo:7778/courses/actions/rmiMethod' },
@@ -106,11 +120,24 @@ const SCRAPE_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const SCRAPE_CHECK_MS = 5 * 60 * 1000;     // check every 5 minutes
 const SCRAPE_RETRY_COOLDOWN_MS = 15 * 60 * 1000;
 const SCRAPE_CONCURRENCY = 3;
+const MAX_RMI_BYTES = 5 * 1024 * 1024;
+const MAX_PAGES_PER_DEPT = 200;
 
 let cachedMetadata = null;
 let metadataWriteChain = Promise.resolve();
 let scraperRunning = false;
 let lastScrapeAttemptMs = 0;
+let lastScrapeHadFailures = false;
+let scraperAbortController = null;
+let startupTimer = null;
+let scrapeInterval = null;
+let httpServer = null;
+
+function _setMetadataPathForTests(p) {
+    META_PATH = p;
+    cachedMetadata = null;
+    metadataWriteChain = Promise.resolve();
+}
 
 function loadMetadataSync() {
     try {
@@ -128,28 +155,45 @@ function loadMetadataSync() {
 loadMetadataSync();
 
 function writeMetadataAtomic(snapshot) {
-    metadataWriteChain = metadataWriteChain.then(async () => {
+    const next = metadataWriteChain.catch(() => {}).then(async () => {
         const metaTmpPath = `${META_PATH}.tmp`;
-        await fs.promises.writeFile(metaTmpPath, JSON.stringify(snapshot), 'utf8');
-        await fs.promises.rename(metaTmpPath, META_PATH);
-        cachedMetadata = snapshot;
+        try {
+            await fs.promises.writeFile(metaTmpPath, JSON.stringify(snapshot), 'utf8');
+            await fs.promises.rename(metaTmpPath, META_PATH);
+            cachedMetadata = snapshot;
+        } catch (err) {
+            await fs.promises.unlink(metaTmpPath).catch(() => {});
+            throw err;
+        }
     });
-    return metadataWriteChain;
+    metadataWriteChain = next.catch(() => {});
+    return next;
 }
 
-async function sendRMI(url, params, maxRetries = 2) {
+async function sendRMI(url, params, maxRetries = 2, signal = null) {
     const body = params instanceof URLSearchParams
         ? params.toString()
         : (params && typeof params === 'object' ? new URLSearchParams(params).toString() : toStr(params));
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (signal && signal.aborted) {
+            throw new Error('Aborted');
+        }
         await new Promise(r => setTimeout(r, attempt === 0 ? 300 : 500 * attempt));
+        if (signal && signal.aborted) {
+            throw new Error('Aborted');
+        }
         try {
+            const timeoutSignal = AbortSignal.timeout(10000);
+            const reqSignal = signal && typeof AbortSignal.any === 'function'
+                ? AbortSignal.any([timeoutSignal, signal])
+                : timeoutSignal;
+
             const res = await fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body,
-                signal: AbortSignal.timeout(10000)
+                signal: reqSignal
             });
             if (!res.ok) {
                 const err = new Error(`HTTP ${res.status}`);
@@ -157,56 +201,77 @@ async function sendRMI(url, params, maxRetries = 2) {
                 if (res.status >= 500 && attempt < maxRetries) continue;
                 throw err;
             }
-            return await res.text();
+            const contentLength = Number.parseInt(res.headers.get('content-length') || '', 10);
+            if (Number.isFinite(contentLength) && contentLength > MAX_RMI_BYTES) {
+                throw new Error(`Response too large (${contentLength} bytes)`);
+            }
+            const text = await res.text();
+            if (Buffer.byteLength(text, 'utf8') > MAX_RMI_BYTES) {
+                throw new Error('Response body exceeded max size');
+            }
+            return text;
         } catch (err) {
-            if (attempt >= maxRetries) throw err;
+            if ((err && typeof err.status === 'number' && err.status < 500)
+                || (signal && signal.aborted)
+                || attempt >= maxRetries) {
+                throw err;
+            }
         }
     }
 }
 
-async function scrapeServer(server, metadata) {
+async function scrapeServer(server, metadata, signal = null) {
     console.log(`\n[Scraper] Connecting to server: ${server.name}`);
     let collegesRaw;
     try {
-        collegesRaw = await sendRMI(server.url, { method: 'getColleges', paramsCount: '0' });
+        collegesRaw = await sendRMI(server.url, { method: 'getColleges', paramsCount: '0' }, 2, signal);
     } catch (e) {
         console.error(`[Scraper] Failed to get colleges for ${server.name}:`, e.message);
-        return false;
+        return { wroteAny: false, hadFailures: true };
     }
 
     const colleges = safeParseArray(collegesRaw);
     const filteredColleges = colleges.filter(c => c.name && !SKIP_COLLEGES.includes(toStr(c.name).trim()));
     if (!filteredColleges.length) {
         console.warn(`[Scraper] No colleges found for ${server.name}. Skipping.`);
-        return false;
+        return { wroteAny: false, hadFailures: true };
+    }
+
+    // Fetch departments once per college (independent of degree)
+    let deptFetchFailed = false;
+    const collegeDepts = [];
+    for (let ci = 0; ci < filteredColleges.length; ci++) {
+        const college = filteredColleges[ci];
+        const collegeName = toStr(college.name).trim();
+        let deptsRaw;
+        try {
+            deptsRaw = await sendRMI(server.url, {
+                method: 'getDepartments',
+                paramsCount: '1',
+                param0: toStr(college.id)
+            }, 2, signal);
+        } catch (e) {
+            deptFetchFailed = true;
+            console.warn(`[Scraper] Failed getDepartments for ${collegeName}: ${e.message}`);
+            continue;
+        }
+
+        const departments = safeParseArray(deptsRaw);
+        const activeDepts = departments.filter(d => d.name && !EXCLUDED_DEPTS.includes(toStr(d.name).trim()));
+        if (activeDepts.length > 0) {
+            collegeDepts.push({ college, collegeName, activeDepts });
+        }
     }
 
     let wroteAny = false;
+    let anyDegreeFailed = deptFetchFailed;
     for (const degree of DEGREES) {
+        if (signal && signal.aborted) break;
         try {
             const allRows = [];
-            let hadFailures = false;
+            let hadFailures = deptFetchFailed;
 
-            for (let ci = 0; ci < filteredColleges.length; ci++) {
-                const college = filteredColleges[ci];
-                const collegeName = toStr(college.name).trim();
-                let deptsRaw;
-                try {
-                    deptsRaw = await sendRMI(server.url, {
-                        method: 'getDepartments',
-                        paramsCount: '1',
-                        param0: toStr(college.id)
-                    });
-                } catch (e) {
-                    hadFailures = true;
-                    console.warn(`[Scraper] Failed getDepartments for ${collegeName}: ${e.message}`);
-                    continue;
-                }
-
-                const departments = safeParseArray(deptsRaw);
-                const activeDepts = departments.filter(d => d.name && !EXCLUDED_DEPTS.includes(toStr(d.name).trim()));
-                if (activeDepts.length === 0) continue;
-
+            for (const { college, collegeName, activeDepts } of collegeDepts) {
                 for (let di = 0; di < activeDepts.length; di++) {
                     const deptName = toStr(activeDepts[di].name).trim();
                     const deptId = toStr(activeDepts[di].id);
@@ -219,13 +284,13 @@ async function scrapeServer(server, metadata) {
                             param0: degree.id,
                             param1: toStr(college.id),
                             param2: deptId
-                        });
+                        }, 2, signal);
                     } catch {
                         hadFailures = true;
                         continue;
                     }
 
-                    const pageCount = parseInt(countRaw, 10) || 0;
+                    const pageCount = Math.min(Math.max(0, parseInt(countRaw, 10) || 0), MAX_PAGES_PER_DEPT);
                     if (pageCount === 0) continue;
 
                     for (let page = 1; page <= pageCount; page++) {
@@ -238,7 +303,7 @@ async function scrapeServer(server, metadata) {
                                 param1: toStr(college.id),
                                 param2: deptId,
                                 param3: String(page)
-                            });
+                            }, 2, signal);
                         } catch {
                             hadFailures = true;
                             continue;
@@ -264,6 +329,8 @@ async function scrapeServer(server, metadata) {
                 }
             }
 
+            if (hadFailures) anyDegreeFailed = true;
+
             if (allRows.length === 0) {
                 console.log(`[Scraper] No courses found for ${server.name} - ${degree.name}.`);
                 continue;
@@ -286,7 +353,7 @@ async function scrapeServer(server, metadata) {
             const lastFileMs = lastFileIso ? new Date(lastFileIso).getTime() : NaN;
             const isFresh = Number.isFinite(lastFileMs) && (Date.now() - lastFileMs) <= STALE_DATA_MS;
 
-            if (hadFailures && prevCount > 0 && isFresh) {
+            if (hadFailures && prevCount > 0 && (isFresh || processed.length < prevCount * 0.8)) {
                 console.warn(`[Scraper] Partial fetch failures for ${fileKey}; preserving existing intact dataset.`);
                 continue;
             }
@@ -305,21 +372,31 @@ async function scrapeServer(server, metadata) {
             });
             const csvContent = '\uFEFF' + csvLines.join('\n');
             const tmpPath = path.join(DATA_DIR, `${fileKey}.csv.tmp`);
-            await fs.promises.writeFile(tmpPath, csvContent, 'utf8');
-            await fs.promises.rename(tmpPath, finalPath);
+            try {
+                await fs.promises.writeFile(tmpPath, csvContent, 'utf8');
+                await fs.promises.rename(tmpPath, finalPath);
+            } catch (writeErr) {
+                await fs.promises.unlink(tmpPath).catch(() => {});
+                throw writeErr;
+            }
 
             const nowIso = new Date().toISOString();
+            const snapshot = {
+                lastUpdate: nowIso,
+                files: { ...metadata.files, [fileKey]: nowIso }
+            };
+            await writeMetadataAtomic(snapshot);
             metadata.files[fileKey] = nowIso;
             metadata.lastUpdate = nowIso;
-            await writeMetadataAtomic({ lastUpdate: metadata.lastUpdate, files: { ...metadata.files } });
             wroteAny = true;
 
             console.log(`[Scraper] Saved ${fileKey}.csv with ${processed.length} sections.`);
         } catch (err) {
+            anyDegreeFailed = true;
             console.error(`[Scraper] Error processing ${server.key}_${degree.id}:`, err.message);
         }
     }
-    return wroteAny;
+    return { wroteAny, hadFailures: anyDegreeFailed };
 }
 
 async function runScraperJob() {
@@ -329,6 +406,8 @@ async function runScraperJob() {
     }
     scraperRunning = true;
     lastScrapeAttemptMs = Date.now();
+    scraperAbortController = new AbortController();
+    let anyServerFailed = false;
     try {
         console.log('[Scraper] Starting comprehensive data pull for all servers...');
         await fs.promises.mkdir(DATA_DIR, { recursive: true });
@@ -345,19 +424,23 @@ async function runScraperJob() {
 
         const queue = [...SERVERS];
         const workers = Array.from({ length: Math.min(SCRAPE_CONCURRENCY, queue.length) }, async () => {
-            while (queue.length > 0) {
+            while (queue.length > 0 && !scraperAbortController.signal.aborted) {
                 const srv = queue.shift();
                 if (!srv) break;
-                await scrapeServer(srv, metadata);
+                const res = await scrapeServer(srv, metadata, scraperAbortController.signal);
+                if (res && res.hadFailures) anyServerFailed = true;
             }
         });
         await Promise.all(workers);
 
+        lastScrapeHadFailures = anyServerFailed;
         console.log('[Scraper] Done with all servers.');
     } catch (err) {
+        lastScrapeHadFailures = true;
         console.error('[Scraper] Error:', err);
     } finally {
         scraperRunning = false;
+        scraperAbortController = null;
     }
 }
 
@@ -365,22 +448,21 @@ async function maybeRunScraperJob() {
     if (lastScrapeAttemptMs && (Date.now() - lastScrapeAttemptMs) < SCRAPE_RETRY_COOLDOWN_MS) {
         return;
     }
-    try {
-        const raw = await fs.promises.readFile(META_PATH, 'utf8');
-        const { lastUpdate } = JSON.parse(raw);
-        if (lastUpdate) {
-            const ageMs = Date.now() - new Date(lastUpdate).getTime();
-            if (ageMs < SCRAPE_INTERVAL_MS) {
-                console.log(`[Scraper] Data is fresh (${Math.round(ageMs / 60000)}m old), skipping.`);
-                return;
+    if (!lastScrapeHadFailures) {
+        try {
+            const raw = await fs.promises.readFile(META_PATH, 'utf8');
+            const { lastUpdate } = JSON.parse(raw);
+            if (lastUpdate) {
+                const ageMs = Date.now() - new Date(lastUpdate).getTime();
+                if (ageMs < SCRAPE_INTERVAL_MS) {
+                    console.log(`[Scraper] Data is fresh (${Math.round(ageMs / 60000)}m old), skipping.`);
+                    return;
+                }
             }
-        }
-    } catch { /* no file yet — proceed */ }
+        } catch { /* no file yet — proceed */ }
+    }
     return runScraperJob();
 }
-
-const startupTimer = setTimeout(maybeRunScraperJob, 1000);
-const scrapeInterval = setInterval(maybeRunScraperJob, SCRAPE_CHECK_MS);
 
 app.get('/last-update', apiLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -397,7 +479,7 @@ app.get('/last-update', apiLimiter, async (req, res) => {
     }
 });
 
-app.get('/health', apiLimiter, (req, res) => {
+app.get('/health', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
         status: 'ok',
@@ -407,23 +489,62 @@ app.get('/health', apiLimiter, (req, res) => {
     });
 });
 
-const PORT = process.env.PORT || 3000;
-const httpServer = app.listen(PORT, () => console.log(`Server running -> 0.0.0.0:${PORT}`));
-
-httpServer.on('error', err => {
-    console.error('[Server] Listen error:', err);
-    process.exit(1);
+app.use((err, req, res, next) => {
+    console.error('[Server] Unhandled error:', err);
+    if (res.headersSent) return next(err);
+    const status = typeof err?.status === 'number' ? err.status : 500;
+    res.status(status).json({
+        error: process.env.NODE_ENV === 'production' ? 'Internal Server Error' : (err?.message || 'Internal Server Error')
+    });
 });
 
 function shutdown(signal) {
     console.log(`[Server] Received ${signal}, shutting down gracefully...`);
-    clearTimeout(startupTimer);
-    clearInterval(scrapeInterval);
-    httpServer.close(() => {
-        process.exit(0);
-    });
+    if (startupTimer) clearTimeout(startupTimer);
+    if (scrapeInterval) clearInterval(scrapeInterval);
+    if (scraperAbortController) scraperAbortController.abort();
+
+    const finish = () => {
+        metadataWriteChain.catch(() => {}).finally(() => process.exit(0));
+    };
+
+    if (httpServer) {
+        httpServer.close(finish);
+    } else {
+        finish();
+    }
     setTimeout(() => process.exit(0), 5000).unref();
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+function startServer() {
+    if (process.env.DISABLE_SCRAPER !== 'true') {
+        startupTimer = setTimeout(maybeRunScraperJob, 1000);
+        scrapeInterval = setInterval(maybeRunScraperJob, SCRAPE_CHECK_MS);
+    }
+    const PORT = process.env.PORT || 3000;
+    httpServer = app.listen(PORT, () => console.log(`Server running -> 0.0.0.0:${PORT}`));
+
+    httpServer.on('error', err => {
+        console.error('[Server] Listen error:', err);
+        process.exit(1);
+    });
+
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
+    return httpServer;
+}
+
+if (require.main === module) {
+    startServer();
+}
+
+module.exports = {
+    app,
+    sendRMI,
+    writeMetadataAtomic,
+    scrapeServer,
+    runScraperJob,
+    maybeRunScraperJob,
+    startServer,
+    _setMetadataPathForTests
+};

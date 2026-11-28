@@ -90,3 +90,28 @@ test('stripHtml and processScrapedRows handle numeric fields, literal null rooms
     assert.equal(out[0]['القاعات'], '203');
     assert.equal(out[0]['الحالة'], 'مغلقة');
 });
+
+test('stripHtml decodes common HTML entities cleanly', () => {
+    assert.equal(stripHtml('A &amp; B&nbsp;&lt;1&gt; &#39;ok&#x27; &quot;hi&quot;'), 'A & B <1> \'ok\' "hi"');
+});
+
+test('processScrapedRows preserves ملاحظات and per-slot نمط الاوقات when merging blended sections', () => {
+    const out = processScrapedRows([
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: ['022001121', 'التمكين الاقتصادي', '3', '1', 'ن ر 11:30 01:30', 'د. رائد', '6ج', 'متاحة', '']
+        },
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: ['022001121', 'التمكين الاقتصادي', '3', '1', 'ر 05:00 07:00', 'د. رائد', 'ONLINE', 'متاحة', 'مدمج']
+        }
+    ], { includeGraduationProjects: false });
+
+    assert.equal(out.length, 1);
+    assert.equal(out[0]['الاوقات'], 'ن ر 11:30 01:30 || ر 05:00 07:00');
+    assert.equal(out[0]['نمط الاوقات'], 'onsite || online');
+    assert.equal(out[0]['ملاحظات'], 'مدمج');
+    assert.equal(out[0]['القاعات'], '6ج / ONLINE');
+});

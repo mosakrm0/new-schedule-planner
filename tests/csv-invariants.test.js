@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseSectionSlots, buildCourseCatalog } = require('../public/schedule-core');
+const { parseSectionSlots, buildCourseCatalog, getSectionMode } = require('../public/schedule-core');
 
 function parseCSVLine(line) {
     const cells = [];
@@ -93,4 +93,38 @@ test('buildCourseCatalog collapses identical duplicates in fet_3.csv and keeps d
     assert.ok(centerCatalog.coursesByKey[bseKey]);
     assert.equal(centerCatalog.courseMetaByKey[l7Key].hasSiblingPlan, true);
     assert.equal(centerCatalog.courseMetaByKey[bseKey].hasSiblingPlan, true);
+});
+
+test('bundled CSVs have no diploma GP rows, no literal null rooms, consistent metadata, and accurate mode/catalog handling', () => {
+    const dataDir = path.join(__dirname, '..', 'public', 'data');
+    const files = fs.readdirSync(dataDir).filter(f => f.endsWith('.csv')).sort();
+    const meta = JSON.parse(fs.readFileSync(path.join(dataDir, 'metadata.json'), 'utf8'));
+
+    assert.deepEqual(Object.keys(meta.files).sort(), files.map(f => f.replace(/\.csv$/, '')));
+    const maxFileMs = Math.max(...Object.values(meta.files).map(iso => Date.parse(iso)));
+    assert.ok(Date.parse(meta.lastUpdate) >= maxFileMs, 'metadata.lastUpdate should be >= max per-file timestamp');
+
+    for (const file of files) {
+        const rows = loadCsvRows(path.join(dataDir, file));
+        for (const row of rows) {
+            if (file.endsWith('_2.csv')) {
+                assert.ok(!/^GP\d+$/.test(String(row['رقم المادة']).trim()), `${file} should not contain GP row`);
+            }
+            assert.ok(!/\bnull\b/i.test(String(row['القاعات'] || '')), `${file} should not contain literal null room`);
+        }
+    }
+
+    const irbid2 = loadCsvRows(path.join(dataDir, 'irbid_2.csv'));
+    const irbid2On = irbid2.find(r => r['رقم المادة'] === 'L60000103' && r['ش.'] === '1');
+    assert.ok(irbid2On);
+    assert.equal(getSectionMode(irbid2On), 'online');
+
+    const irbid3 = loadCsvRows(path.join(dataDir, 'irbid_3.csv'));
+    const irbid3On = irbid3.find(r => r['رقم المادة'] === '35005101' && r['ش.'] === '2');
+    assert.ok(irbid3On);
+    assert.equal(getSectionMode(irbid3On), 'online');
+
+    const fet2Catalog = buildCourseCatalog(loadCsvRows(path.join(dataDir, 'fet_2.csv')));
+    assert.ok(fet2Catalog.coursesByKey['020301291::الهندسة الميكانيكية']);
+    assert.equal(fet2Catalog.coursesByKey['020301291::الهندسة الميكانيكية'].length, 2);
 });

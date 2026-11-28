@@ -18,19 +18,21 @@ RUN apk add --no-cache \
     && rm -rf /var/cache/apk/*
 
 # Create non-root user
-RUN adduser -D pptruser
+RUN adduser -D appuser
 
 WORKDIR /app
 
 # Copy node_modules from deps stage
-COPY --from=deps --chown=pptruser:pptruser /app/node_modules ./node_modules
+COPY --from=deps --chown=appuser:appuser /app/node_modules ./node_modules
 
 # Copy runtime source code
-COPY --chown=pptruser:pptruser package.json server.js ./
-COPY --chown=pptruser:pptruser lib ./lib
-COPY --chown=pptruser:pptruser public ./public
+COPY --chown=appuser:appuser package.json server.js ./
+COPY --chown=appuser:appuser lib ./lib
+COPY --chown=appuser:appuser public ./public
 
-USER pptruser
+ENV NODE_ENV=production
+
+USER appuser
 
 EXPOSE 3000
 

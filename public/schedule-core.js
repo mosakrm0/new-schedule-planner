@@ -19,6 +19,17 @@
     };
     const DAY_ORDER = ['س', 'ح', 'ن', 'ث', 'ر', 'خ', 'ج'];
     const CALENDAR_DAY_ORDER = ['ح', 'ن', 'ث', 'ر', 'خ', 'س'];
+    const DAY_BITS = { 'س': 1, 'ح': 2, 'ن': 4, 'ث': 8, 'ر': 16, 'خ': 32, 'ج': 64 };
+    const ONLINE_WORD_RE = /(?:^|[^a-z])on\s*n?line/i;
+
+    function computeDayMask(days) {
+        let mask = 0;
+        if (!Array.isArray(days)) return 0;
+        for (const d of days) {
+            mask |= (DAY_BITS[d] || 0);
+        }
+        return mask;
+    }
 
     function normalizeAr(s) {
         return (s || '')
@@ -29,24 +40,16 @@
             .trim();
     }
 
-    // University times are 12-hour format without AM/PM.
-    // Online sections  : noon -> midnight (hours 1-11 -> PM)
-    // In-person sections: 8 AM -> 5 PM   (hours 1-7  -> PM, 8-12 -> AM)
-    function to24(h, isOnline) {
-        if (isOnline) return (h >= 1 && h <= 11) ? h + 12 : h;
-        return (h >= 1 && h <= 7) ? h + 12 : h;
-    }
-
     function getSectionMode(section) {
         if (!section) return 'onsite';
         const rooms = String(section['القاعات'] || '');
         const times = String(section['الاوقات'] || '');
         const remarks = String(section['ملاحظات'] || '');
 
-        const hasOnlineRoom = /\bon\s*line\b/i.test(rooms);
-        const hasOnlineText = /\bon\s*line\b/i.test(times)
+        const hasOnlineRoom = ONLINE_WORD_RE.test(rooms) || rooms.includes('عن بعد');
+        const hasOnlineText = ONLINE_WORD_RE.test(times)
             || times.includes('عن بعد')
-            || /\bon\s*line\b/i.test(remarks)
+            || ONLINE_WORD_RE.test(remarks)
             || remarks.includes('عن بعد');
         const hasBlendedWord = remarks.includes('مدمج') || rooms.includes('مدمج');
 
@@ -54,7 +57,7 @@
             .split(/\s*(?:\|\||\/)\s*/)
             .map(t => t.trim())
             .filter(t => t !== '' && !/^null$/i.test(t));
-        const hasPhysicalRoom = roomTokens.some(t => !/\bon\s*line\b/i.test(t) && !t.includes('عن بعد'));
+        const hasPhysicalRoom = roomTokens.some(t => !ONLINE_WORD_RE.test(t) && !t.includes('عن بعد'));
 
         if (hasBlendedWord || (hasOnlineRoom && hasPhysicalRoom)) return 'blended';
         if (hasOnlineRoom || hasOnlineText) return 'online';
@@ -119,13 +122,6 @@
         return slots;
     }
 
-    function slotTimeToMinutes(t, isOnline) {
-        if (!t) return 0;
-        const parts = String(t).split(':').map(Number);
-        if (parts.length !== 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return 0;
-        return to24(parts[0], isOnline) * 60 + parts[1];
-    }
-
     function parseSlotPairMinutes(startStr, endStr, mode) {
         const sParts = String(startStr || '').split(':').map(Number);
         const eParts = String(endStr || '').split(':').map(Number);
@@ -137,7 +133,7 @@
         let sh;
         if (h1 >= 13 || h1 === 0) sh = h1;
         else if (h1 >= 1 && h1 <= 6) sh = h1 + 12;
-        else if (h1 === 7) sh = (mode === 'online' && h2 >= 8 && h2 <= 9) ? 19 : 7;
+        else if (h1 === 7) sh = (mode === 'online' && ((h2 >= 8 && h2 <= 10) || (h2 === 7 && m2 > m1))) ? 19 : 7;
         else sh = h1;
 
         let eh;
@@ -157,16 +153,27 @@
     function parseSectionSlots(section) {
         const mode = getSectionMode(section);
         const rawSlots = parseMultiSlots(section['الاوقات']);
+        const slotModes = String(section['نمط الاوقات'] || '')
+            .split('||')
+            .map(m => m.trim().toLowerCase())
+            .filter(Boolean);
+
         section._mode = mode;
         section._rawSlots = rawSlots;
+        let validIdx = 0;
         section._parsedSlots = rawSlots
             .filter(slot => slot.days && slot.start && slot.end)
             .map(slot => {
-                const pair = parseSlotPairMinutes(slot.start, slot.end, mode);
+                const slotModeToken = slotModes[validIdx] || '';
+                validIdx++;
+                const slotIsOnline = mode === 'online' || slotModeToken === 'online';
+                const pair = parseSlotPairMinutes(slot.start, slot.end, slotIsOnline ? 'online' : mode);
                 return {
                     days: slot.days,
+                    dayMask: computeDayMask(slot.days),
                     start: pair.start,
-                    end: pair.end
+                    end: pair.end,
+                    isOnline: slotIsOnline
                 };
             });
         return section;
@@ -177,13 +184,19 @@
         const slots2 = s2._parsedSlots;
         if (!slots1 || !slots2 || slots1.length === 0 || slots2.length === 0) return false;
         for (const t1 of slots1) {
+            const m1 = typeof t1.dayMask === 'number' ? t1.dayMask : computeDayMask(t1.days);
             for (const t2 of slots2) {
-                const commonDays = t1.days.filter(d => t2.days.includes(d));
-                if (commonDays.length === 0) continue;
+                const m2 = typeof t2.dayMask === 'number' ? t2.dayMask : computeDayMask(t2.days);
+                if ((m1 & m2) === 0) continue;
                 if (t1.start < t2.end && t2.start < t1.end) return true;
             }
         }
         return false;
+    }
+
+    function isSlotOnline(section, slot) {
+        if (slot && typeof slot.isOnline === 'boolean') return slot.isOnline;
+        return isOnlineSection(section);
     }
 
     function countDays(schedule) {
@@ -191,6 +204,7 @@
         schedule.forEach(s => {
             if (isOnlineSection(s)) return;
             (s._parsedSlots || []).forEach(slot => {
+                if (isSlotOnline(s, slot)) return;
                 slot.days.forEach(d => days.add(d));
             });
         });
@@ -202,6 +216,7 @@
         schedule.forEach(s => {
             if (isOnlineSection(s)) return;
             (s._parsedSlots || []).forEach(slot => {
+                if (isSlotOnline(s, slot)) return;
                 slot.days.forEach(d => {
                     if (!dayMap[d]) dayMap[d] = [];
                     dayMap[d].push(slot);
@@ -246,6 +261,7 @@
         schedule.forEach(s => {
             if (isOnlineSection(s)) return;
             (s._parsedSlots || []).forEach(slot => {
+                if (isSlotOnline(s, slot)) return;
                 hasOnsite = true;
                 if (slot.start < earliest) earliest = slot.start;
                 if (slot.end > latest) latest = slot.end;
@@ -307,10 +323,12 @@
         const excludedSet = new Set(Array.isArray(opts.excludedDays) ? opts.excludedDays : []);
 
         return sections.filter(sec => {
+            if (String(sec?.['الحالة'] || '').trim() === 'ملغاة') return false;
             if (openOnly && isClosedSection(sec)) return false;
             if (excludedSet.size > 0 && !isOnlineSection(sec)) {
                 const slots = sec._parsedSlots || [];
                 for (const slot of slots) {
+                    if (isSlotOnline(sec, slot)) continue;
                     if ((slot.days || []).some(d => excludedSet.has(d))) return false;
                 }
             }
@@ -343,9 +361,12 @@
         const filteredOutCourses = [];
 
         for (const secs of coursesSections) {
-            const kept = filterCourseSections(secs, opts);
+            const prepared = (secs || []).map(sec => (
+                Array.isArray(sec._parsedSlots) ? sec : parseSectionSlots(sec)
+            ));
+            const kept = filterCourseSections(prepared, opts);
             if (kept.length === 0) {
-                filteredOutCourses.push(secs[0]?._courseName || secs[0]?.['اسم المادة'] || 'مادة');
+                filteredOutCourses.push(prepared[0]?._courseName || prepared[0]?.['اسم المادة'] || 'مادة');
             }
             filteredCourses.push(kept);
         }
@@ -508,7 +529,22 @@
         const status = isClosedSection(section) ? 'closed' : 'open';
         const mode = section._mode || getSectionMode(section);
         const hours = String(section['س.'] || '').trim();
-        return `${slotsSig}#${status}#${mode}#${hours}`;
+        const secNo = String(section['ش.'] || '').trim();
+        const roomsSig = String(section['القاعات'] || '')
+            .split(/\s*(?:\|\||\/)\s*/)
+            .map(t => normalizeAr(t))
+            .filter(t => t !== '' && !/^null$/i.test(t))
+            .filter((t, i, arr) => arr.indexOf(t) === i)
+            .sort()
+            .join('/');
+        const lecturersSig = String(section['المحاضرين'] || '')
+            .split('||')
+            .map(t => normalizeAr(t))
+            .filter(Boolean)
+            .filter((t, i, arr) => arr.indexOf(t) === i)
+            .sort()
+            .join('||');
+        return `${slotsSig}#${status}#${mode}#${hours}#${secNo}#${roomsSig}#${lecturersSig}`;
     }
 
     function buildCourseCatalog(sections) {
@@ -543,8 +579,7 @@
         const collapseGroups = new Map();
         for (const entry of rawByKey.values()) {
             if (entry.normName && entry.sections.length > 0) {
-                const sigSet = new Set(entry.sections.map(getSectionScheduleSignature));
-                const scheduleSig = [...sigSet].sort().join(';;');
+                const scheduleSig = entry.sections.map(getSectionScheduleSignature).sort().join(';;');
                 const collapseKey = `${entry.dept}||${entry.normName}||${entry.credits}||${scheduleSig}`;
                 if (!collapseGroups.has(collapseKey)) collapseGroups.set(collapseKey, []);
                 collapseGroups.get(collapseKey).push(entry);
@@ -632,13 +667,11 @@
         getDept,
         getCourseKey,
         buildCourseCatalog,
-        to24,
         getSectionMode,
         isBlendedSection,
         isOnlineSection,
         isClosedSection,
         parseMultiSlots,
-        slotTimeToMinutes,
         parseSlotPairMinutes,
         parseSectionSlots,
         checkConflict,

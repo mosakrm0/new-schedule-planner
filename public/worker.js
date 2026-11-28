@@ -1,7 +1,7 @@
-importScripts('./schedule-core.js?v=5');
+importScripts('./schedule-core.js?v=6');
 
 self.onmessage = function (e) {
-    const { coursesSections, options } = e.data || {};
+    const { requestId, coursesSections, options } = e.data || {};
     const result = self.ScheduleCore.solveSchedules(coursesSections, options);
-    self.postMessage(result);
+    self.postMessage({ requestId, result });
 };

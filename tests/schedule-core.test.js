@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-    to24,
     getSectionMode,
     isBlendedSection,
     isOnlineSection,
@@ -32,15 +31,6 @@ function makeSection(courseName, secNo, times, status = 'متاحة', room = 'ق
     };
     return parseSectionSlots(sec);
 }
-
-test('to24 converts onsite and online 12-hour times correctly', () => {
-    assert.equal(to24(8, false), 8);
-    assert.equal(to24(11, false), 11);
-    assert.equal(to24(1, false), 13);
-    assert.equal(to24(5, false), 17);
-    assert.equal(to24(9, true), 21);
-    assert.equal(to24(12, true), 12);
-});
 
 test('parseMultiSlots handles single, multi-slot ||, and empty strings', () => {
     assert.deepEqual(parseMultiSlots('ح ث 08:30 10:00'), [
@@ -284,4 +274,76 @@ test('buildCourseCatalog keeps distinct plan codes separate, collapses identical
     const eduKeys = catalog.coursesByDept['العلوم التربوية'];
     assert.equal(eduKeys[0], collapsedKey);
     assert.equal(eduKeys[1], '022001113::العلوم التربوية');
+});
+
+test('getSectionMode handles numbered/typo online rooms and parseSlotPairMinutes handles 07:00-07:50 online', () => {
+    const irbidOnline1 = makeSection('ON_A', '1', 'ح ن ث ر 09:30 11:30', 'متاحة', 'ON LINE-- || ON LINE1');
+    irbidOnline1['ملاحظات'] = 'عن بعد';
+    assert.equal(getSectionMode(irbidOnline1), 'online');
+
+    const irbidOnline2 = makeSection('ON_B', '2', 'ح ث 01:30 03:30', 'متاحة', 'ON LINE15 || ON LINE..');
+    irbidOnline2['ملاحظات'] = 'عن بعد';
+    assert.equal(getSectionMode(irbidOnline2), 'online');
+
+    const typoOnline = makeSection('ON_C', '1', 'ح ث 10:00 11:30', 'متاحة', 'ON NLINEE');
+    assert.equal(getSectionMode(typoOnline), 'online');
+
+    assert.deepEqual(parseSlotPairMinutes('07:00', '07:50', 'online'), { start: 19 * 60, end: 19 * 60 + 50 });
+});
+
+test('buildCourseCatalog keeps distinct section counts and rooms separate', () => {
+    const rawSections = [
+        { 'القسم': 'الميكانيك', 'رقم المادة': '020202291', 'اسم المادة': 'التدريب', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح 08:30 12:30', 'القاعات': 'ميدان تدريب/ميكانيك', 'الحالة': 'متاحة', 'ملاحظات': 'وجاهي' },
+        { 'القسم': 'الميكانيك', 'رقم المادة': '020301291', 'اسم المادة': 'التدريب', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح 08:30 12:30', 'القاعات': 'ميدان تدريب/ميكانيك', 'الحالة': 'متاحة', 'ملاحظات': 'وجاهي' },
+        { 'القسم': 'الميكانيك', 'رقم المادة': '020301291', 'اسم المادة': 'التدريب', 'س.': '3', 'ش.': '2', 'الاوقات': 'ح 08:30 12:30', 'القاعات': 'ميدان تدريب/ميكاترونيكس', 'الحالة': 'متاحة', 'ملاحظات': 'وجاهي' }
+    ];
+    const catalog = buildCourseCatalog(rawSections);
+    assert.ok(catalog.coursesByKey['020202291::الميكانيك']);
+    assert.ok(catalog.coursesByKey['020301291::الميكانيك']);
+    assert.equal(catalog.coursesByKey['020301291::الميكانيك'].length, 2);
+});
+
+test('solveSchedules auto-parses raw sections, excludes cancelled, and respects per-slot online mode on blended courses', () => {
+    const blended = parseSectionSlots({
+        'اسم المادة': 'BL',
+        'ش.': '1',
+        'رقم المادة': 'BL1',
+        'س.': '3',
+        'الاوقات': 'ن ر 11:30 01:30 || خ 05:00 07:00',
+        'نمط الاوقات': 'onsite || online',
+        'القاعات': '6ج / ONLINE',
+        'الحالة': 'متاحة',
+        'ملاحظات': 'مدمج'
+    });
+    const onsite = {
+        'اسم المادة': 'OS',
+        'ش.': '1',
+        'رقم المادة': 'OS1',
+        'س.': '3',
+        'الاوقات': 'ن ر 01:30 02:30',
+        'القاعات': '101',
+        'الحالة': 'متاحة',
+        'ملاحظات': 'وجاهي'
+    };
+    const cancelled = {
+        'اسم المادة': 'OS',
+        'ش.': '2',
+        'رقم المادة': 'OS1',
+        'س.': '3',
+        'الاوقات': 'ح ث 08:00 09:00',
+        'القاعات': '102',
+        'الحالة': 'ملغاة',
+        'ملاحظات': 'وجاهي'
+    };
+
+    // Excluding Thursday ('خ') should NOT filter out blended because Thursday slot is online,
+    // and breaks should be 0 because online slot is excluded from campus breaks.
+    const res = solveSchedules([[blended], [onsite, cancelled]], { excludedDays: ['خ'] });
+    assert.equal(res.totalFound, 1);
+    assert.equal(res.scoredSchedules[0].score.days, 2);
+    assert.equal(res.scoredSchedules[0].score.breaks, 0);
+
+    // Online slot on Thursday still conflicts with another Thursday evening class
+    const thursEvening = makeSection('TH', '1', 'خ 05:30 06:30');
+    assert.equal(checkConflict(blended, thursEvening), true);
 });

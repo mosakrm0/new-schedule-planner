@@ -31,7 +31,9 @@ A web application for **Balqa Applied University (BAU)** students to build confl
 │   └── images/               # University logo and background texture
 ├── tests/
 │   ├── scraper-utils.test.js # Unit tests for scraper utilities
-│   └── schedule-core.test.js # Unit tests for schedule solver & conflict detection
+│   ├── schedule-core.test.js # Unit tests for schedule solver & conflict detection
+│   ├── csv-invariants.test.js # Invariant checks across bundled CSV datasets
+│   └── server.test.js        # HTTP route, rate-limit, & scraper resilience tests
 ├── Dockerfile                # Multi-stage Alpine production image
 └── package.json
 ```
@@ -56,6 +58,9 @@ A web application for **Balqa Applied University (BAU)** students to build confl
 ```env
 PORT=3000
 TRUST_PROXY=false
+DATA_DIR=
+ENABLE_HSTS_UPGRADE=false
+DISABLE_SCRAPER=false
 ```
 
 ### Commands

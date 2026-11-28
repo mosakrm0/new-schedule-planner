@@ -6,12 +6,8 @@ const {
     cleanCourseName,
     getCourseName,
     getCourseCode,
-    getDept,
-    getCourseKey,
     buildCourseCatalog,
     getSectionMode,
-    isBlendedSection,
-    isOnlineSection,
     isClosedSection,
     parseMultiSlots,
     parseSectionSlots,
@@ -31,13 +27,24 @@ function esc(str) {
 }
 
 // =================== Toast ===================
+function getToastContainer() {
+    let container = document.querySelector('.toast-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.className = 'toast-container';
+        document.body.appendChild(container);
+    }
+    return container;
+}
+
 function showToast(msg, duration = 3000) {
+    const container = getToastContainer();
     const t = document.createElement('div');
     t.className = 'toast';
     t.setAttribute('role', 'status');
     t.setAttribute('aria-live', 'polite');
     t.textContent = msg;
-    document.body.appendChild(t);
+    container.appendChild(t);
     void t.offsetWidth;
     t.classList.add('show');
     setTimeout(() => {
@@ -64,8 +71,12 @@ let lastConflictTuples = [];
 let lastConflictReason = '';
 let lastFilteredOutCourses = [];
 let scheduleWorker = null;
+let solveRequestSeq = 0;
+let workerBusy = false;
 let csvAbortController = null;
 let csvLoadSeq = 0;
+let subCollegeAbortController = null;
+let subCollegeLoadSeq = 0;
 let resultsStale = false;
 const expandedDepts = new Set();
 let hasInitializedAccordion = false;
@@ -238,12 +249,20 @@ async function preloadSubColleges(degree) {
         return;
     }
 
+    if (subCollegeAbortController) {
+        subCollegeAbortController.abort();
+    }
+    subCollegeAbortController = new AbortController();
+    const reqSeq = ++subCollegeLoadSeq;
+
     const candidates = (degree === '2' || degree === '3') ? [degree] : ['3', '2'];
     for (const deg of candidates) {
         try {
-            const res = await fetch(`data/center_${deg}.csv`);
+            const res = await fetch(`data/center_${deg}.csv`, { signal: subCollegeAbortController.signal });
+            if (reqSeq !== subCollegeLoadSeq) return;
             if (!res.ok) continue;
             let text = await res.text();
+            if (reqSeq !== subCollegeLoadSeq) return;
             text = text.replace(/^\uFEFF/, '');
             const parsed = Papa.parse(text, { header: true, skipEmptyLines: true, dynamicTyping: false });
             const colleges = new Set();
@@ -255,19 +274,24 @@ async function preloadSubColleges(degree) {
             const sorted = [...colleges].sort((a, b) => a.localeCompare(b, 'ar'));
             subCollegeCache[deg] = sorted;
             const serverSelect = document.getElementById('serverSelect');
-            if (serverSelect && serverSelect.value === 'center') {
+            const degreeSelect = document.getElementById('degreeSelect');
+            if (serverSelect && serverSelect.value === 'center' && (!degreeSelect || !degreeSelect.value || degreeSelect.value === deg)) {
                 populateSubCollegeOptions(sorted, false);
             }
             return;
-        } catch (_) { /* ignore and try next candidate */ }
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            /* ignore and try next candidate */
+        }
     }
 }
 
-function stopScheduleWorker() {
-    if (scheduleWorker) {
+function stopScheduleWorker(terminate = false) {
+    if ((terminate || workerBusy) && scheduleWorker) {
         scheduleWorker.terminate();
         scheduleWorker = null;
     }
+    workerBusy = false;
     const btnGenerate = document.getElementById('btnGenerate');
     if (btnGenerate) btnGenerate.disabled = selectedCourses.size === 0;
 }
@@ -380,6 +404,8 @@ async function loadCSV(forceRevalidate) {
             lastFilteredOutCourses = [];
             saveSelectionsToStorage();
             resetResultsToEmpty();
+        } else if (currentSchedules.length > 0 || lastConflictReason) {
+            resultsStale = true;
         }
 
         expandedDepts.clear();
@@ -419,7 +445,13 @@ function formatTimeSlotsHTML(section) {
             return `<span class="time-slot">${dayLabels}<span class="time-range">${esc(formatMinutes12(slot.start))}–${esc(formatMinutes12(slot.end))}</span></span>`;
         }).join('');
     }
-    if (!rawSlots || rawSlots.length === 0) return '<span class="time-empty">—</span>';
+    if (!rawSlots || rawSlots.length === 0) {
+        const code = typeof section === 'object' ? getCourseCode(section) : '';
+        if (code && !code.startsWith('GP')) {
+            return '<span class="time-empty time-unscheduled">وقت غير محدد</span>';
+        }
+        return '<span class="time-empty">—</span>';
+    }
     return rawSlots.map(slot => {
         if (slot.raw) return `<span class="time-slot"><span class="time-range">${esc(slot.raw)}</span></span>`;
         const sortedDays = [...slot.days].sort((a, b) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b));
@@ -471,6 +503,11 @@ function updateDegreeAvailability() {
     const selectedOpt = degreeSelect.options[degreeSelect.selectedIndex];
     if (selectedOpt && selectedOpt.disabled) {
         degreeSelect.value = '';
+        if (currentDegree) {
+            currentDegree = '';
+            saveSelectionsToStorage();
+            loadCSV(false);
+        }
     }
 
     if (btnLoadData) {
@@ -483,6 +520,7 @@ let currentLastUpdate = null;
 async function fetchLastUpdate() {
     try {
         const res = await fetch('/last-update', { cache: 'no-store' });
+        if (!res.ok) return;
         const data = await res.json();
         if (data?.files && typeof data.files === 'object') {
             availableFiles = new Set(Object.keys(data.files));
@@ -497,15 +535,22 @@ async function fetchLastUpdate() {
 
         if (fileTime) {
             if (currentLastUpdate && currentLastUpdate !== fileTime) {
+                const hadVisibleResults = currentSchedules.length > 0 || Boolean(lastConflictReason);
                 await loadCSV(true);
                 showToast('تم تحديث بيانات المواد تلقائياً');
+                if (hadVisibleResults && selectedCourses.size > 0) {
+                    resultsStale = true;
+                    generateSchedules();
+                }
             }
             currentLastUpdate = fileTime;
             showLastUpdate(fileTime);
         } else {
             showLastUpdate(null);
         }
-    } catch (_) { showLastUpdate(null); }
+    } catch (_) {
+        if (!currentLastUpdate) showLastUpdate(null);
+    }
 }
 
 // =================== Course List ===================
@@ -800,7 +845,9 @@ function removeCourse(key) {
 function generateSchedules() {
     if (selectedCourses.size === 0) return;
 
-    stopScheduleWorker();
+    if (workerBusy) {
+        stopScheduleWorker(true);
+    }
     resultsStale = false;
 
     const resultsArea = document.getElementById('resultsArea');
@@ -821,7 +868,6 @@ function generateSchedules() {
     }
 
     const coursesSections = [];
-    const seenCourseKey = new Set();
     let errorCourseName = '';
 
     for (const courseKey of selectedCourses) {
@@ -841,9 +887,6 @@ function generateSchedules() {
                 sections.push(s);
             }
         });
-        const sigKey = [courseKey, sections.map(getSectionKey).sort().join('<>')].join('::');
-        if (seenCourseKey.has(sigKey)) continue;
-        seenCourseKey.add(sigKey);
         coursesSections.push(sections);
     }
 
@@ -860,18 +903,18 @@ function generateSchedules() {
     const btnGenerate = document.getElementById('btnGenerate');
     btnGenerate.disabled = true;
 
-    scheduleWorker = new Worker('./worker.js?v=5');
-    scheduleWorker.postMessage({
-        coursesSections,
-        options: {
-            maxSchedules: 100,
-            sortMode: userPrefs.sortMode,
-            openOnly: userPrefs.openOnly,
-            excludedDays: userPrefs.excludedDays
-        }
-    });
+    if (!scheduleWorker) {
+        scheduleWorker = new Worker('./worker.js?v=6');
+    }
+
+    const requestId = ++solveRequestSeq;
+    workerBusy = true;
 
     scheduleWorker.onmessage = function (e) {
+        const payload = e.data || {};
+        if (payload.requestId != null && payload.requestId !== solveRequestSeq) return;
+        const data = payload.result || payload;
+
         const {
             scoredSchedules,
             validSchedules,
@@ -882,7 +925,7 @@ function generateSchedules() {
             incompatiblePairTuples,
             conflictReason,
             filteredOutCourses
-        } = e.data;
+        } = data;
 
         lastSortedSchedules = scoredSchedules || (validSchedules || []).map(s => ({
             schedule: s,
@@ -898,7 +941,8 @@ function generateSchedules() {
         lastFilteredOutCourses = filteredOutCourses || [];
         currentPage = 1;
         renderResults();
-        stopScheduleWorker();
+        workerBusy = false;
+        stopScheduleWorker(false);
     };
 
     scheduleWorker.onerror = function (err) {
@@ -909,8 +953,19 @@ function generateSchedules() {
                 <h3>حدث خطأ أثناء المعالجة</h3>
                 <p>يرجى المحاولة مجدداً.</p>
             </div>`;
-        stopScheduleWorker();
+        stopScheduleWorker(true);
     };
+
+    scheduleWorker.postMessage({
+        requestId,
+        coursesSections,
+        options: {
+            maxSchedules: 100,
+            sortMode: userPrefs.sortMode,
+            openOnly: userPrefs.openOnly,
+            excludedDays: userPrefs.excludedDays
+        }
+    });
 }
 
 // =================== Formatters ===================
@@ -1050,47 +1105,41 @@ function renderResults() {
 
         const cardHeader = document.createElement('div');
         cardHeader.className = 'card-header';
-        cardHeader.setAttribute('tabindex', '0');
-        cardHeader.setAttribute('role', 'button');
-        cardHeader.setAttribute('aria-expanded', isInitiallyOpen ? 'true' : 'false');
-        cardHeader.innerHTML = `
-            <div class="card-header-meta">
-                <div class="card-header-right">
-                    <span class="card-num-badge">${globalRank}</span>
-                    <span class="card-num-text">الجدول رقم ${globalRank}</span>
+
+        const cardToggle = document.createElement('button');
+        cardToggle.type = 'button';
+        cardToggle.className = 'card-header-toggle';
+        cardToggle.setAttribute('aria-expanded', isInitiallyOpen ? 'true' : 'false');
+        cardToggle.innerHTML = `
+            <div class="card-header-right">
+                <span class="card-num-badge">${globalRank}</span>
+                <span class="card-num-text">الجدول رقم ${globalRank}</span>
+            </div>
+            <div class="card-header-left">
+                <div class="score-badges">
+                    <span class="score-badge days">${score.days} ${score.days === 1 ? 'يوم' : 'أيام'}</span>
+                    <span class="score-badge breaks">${esc(breakLabel)}</span>
+                    ${score.earliest > 0 && score.latest > 0 ? `<span class="score-badge time-window">${esc(formatMinutes12(score.earliest))} – ${esc(formatMinutes12(score.latest))}</span>` : ''}
+                    <span class="score-badge credits">${totalCredits} ساعة</span>
+                    ${isTop ? `<span class="score-badge rank-best">${globalRank === 1 ? 'الأفضل' : globalRank === 2 ? 'ممتاز' : 'جيد جداً'}</span>` : ''}
                 </div>
-                <div class="card-header-left">
-                    <div class="score-badges">
-                        <span class="score-badge days">${score.days} ${score.days === 1 ? 'يوم' : 'أيام'}</span>
-                        <span class="score-badge breaks">${esc(breakLabel)}</span>
-                        ${score.earliest > 0 && score.latest > 0 ? `<span class="score-badge time-window">${esc(formatMinutes12(score.earliest))} – ${esc(formatMinutes12(score.latest))}</span>` : ''}
-                        <span class="score-badge credits">${totalCredits} ساعة</span>
-                        ${isTop ? `<span class="score-badge rank-best">${globalRank === 1 ? 'الأفضل' : globalRank === 2 ? 'ممتاز' : 'جيد جداً'}</span>` : ''}
-                    </div>
-                    <div class="card-actions" data-html2canvas-ignore="true">
-                        <button type="button" class="btn-calendar" data-rank="${globalRank}" aria-expanded="false" aria-controls="calendar-${globalRank}">تقويم</button>
-                        <button type="button" class="btn-export" data-rank="${globalRank}">تصدير</button>
-                    </div>
-                    <span class="card-expand-icon" data-html2canvas-ignore="true" aria-hidden="true">▼</span>
-                </div>
+                <span class="card-expand-icon" data-html2canvas-ignore="true" aria-hidden="true">▼</span>
             </div>`;
 
-        const toggleCardOpen = () => {
-            const open = card.classList.toggle('open');
-            cardHeader.setAttribute('aria-expanded', open ? 'true' : 'false');
-        };
+        const cardActions = document.createElement('div');
+        cardActions.className = 'card-actions';
+        cardActions.setAttribute('data-html2canvas-ignore', 'true');
+        cardActions.innerHTML = `
+            <button type="button" class="btn-calendar" data-rank="${globalRank}" aria-expanded="false" aria-controls="calendar-${globalRank}">تقويم</button>
+            <button type="button" class="btn-export" data-rank="${globalRank}">تصدير</button>`;
 
-        cardHeader.addEventListener('click', e => {
-            if (e.target.closest('button')) return;
-            toggleCardOpen();
+        cardToggle.addEventListener('click', () => {
+            const open = card.classList.toggle('open');
+            cardToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
-        cardHeader.addEventListener('keydown', e => {
-            if (e.target.closest('button')) return;
-            if (e.key === ' ' || e.key === 'Enter') {
-                e.preventDefault();
-                toggleCardOpen();
-            }
-        });
+
+        cardHeader.appendChild(cardToggle);
+        cardHeader.appendChild(cardActions);
 
         const cardBody = document.createElement('div');
         cardBody.className = 'card-body';
@@ -1166,7 +1215,7 @@ function renderResults() {
         const prevBtn = document.createElement('button');
         prevBtn.type = 'button';
         prevBtn.className = 'page-btn';
-        prevBtn.textContent = '◀ السابق';
+        prevBtn.textContent = '▶ السابق';
         prevBtn.disabled = currentPage === 1;
         prevBtn.addEventListener('click', () => goToPage(currentPage - 1));
         pagination.appendChild(prevBtn);
@@ -1195,7 +1244,7 @@ function renderResults() {
         const nextBtn = document.createElement('button');
         nextBtn.type = 'button';
         nextBtn.className = 'page-btn';
-        nextBtn.textContent = 'التالي ▶';
+        nextBtn.textContent = 'التالي ◀';
         nextBtn.disabled = currentPage === totalPages;
         nextBtn.addEventListener('click', () => goToPage(currentPage + 1));
         pagination.appendChild(nextBtn);
@@ -1223,10 +1272,10 @@ const COLORS = ['#0b7a41', '#1d4ed8', '#7e22ce', '#c2410c', '#0e7490', '#4d7c0f'
 function toggleCalendar(btn, schedule, rank) {
     const panel = document.getElementById(`calendar-${rank}`);
     const card = btn.closest('.schedule-card');
-    const cardHeader = card.querySelector('.card-header');
+    const cardToggle = card.querySelector('.card-header-toggle');
     if (!card.classList.contains('open')) {
         card.classList.add('open');
-        if (cardHeader) cardHeader.setAttribute('aria-expanded', 'true');
+        if (cardToggle) cardToggle.setAttribute('aria-expanded', 'true');
     }
     if (panel.style.display !== 'none') {
         panel.style.display = 'none';
@@ -1260,7 +1309,7 @@ function renderCalendar(panel, schedule) {
 
     const grid = document.createElement('div');
     grid.className = 'calendar-grid';
-    grid.style.gridTemplateColumns = `66px repeat(${calDays.length}, minmax(80px, 1fr))`;
+    grid.style.setProperty('--cal-days', String(calDays.length));
     grid.style.gridTemplateRows = `30px repeat(${slots}, 30px)`;
 
     const emptyHeader = document.createElement('div');
@@ -1300,12 +1349,14 @@ function renderCalendar(panel, schedule) {
         if (!parsedSlots || parsedSlots.length === 0) return;
         const color = COLORS[sIdx % COLORS.length];
         const courseName = getCourseName(section) || String(section['اسم المادة'] || '').trim();
+        const sectionMode = getSectionMode(section);
 
         const byDay = {};
         parsedSlots.forEach(t => {
+            const slotIsOnline = typeof t.isOnline === 'boolean' ? t.isOnline : sectionMode === 'online';
             (t.days || []).forEach(day => {
                 if (!byDay[day]) byDay[day] = [];
-                byDay[day].push({ start: t.start, end: t.end });
+                byDay[day].push({ start: t.start, end: t.end, isOnline: slotIsOnline });
             });
         });
 
@@ -1313,6 +1364,7 @@ function renderCalendar(panel, schedule) {
             const dayIdx = calDays.indexOf(day);
             if (dayIdx === -1) return;
 
+            const dayIsOnline = intervals.every(iv => iv.isOnline);
             mergeDayIntervals(intervals).forEach(interval => {
                 const exactStart = Math.max(0, (interval.start - calStart) / SLOT_SIZE);
                 const exactEnd = Math.min(slots, (interval.end - calStart) / SLOT_SIZE);
@@ -1324,11 +1376,14 @@ function renderCalendar(panel, schedule) {
                 const endRow = lastSlotExcl + 2;
                 const topFrac = exactStart - firstSlot;
                 const bottomFrac = lastSlotExcl - exactEnd;
+                const durationMins = interval.end - interval.start;
 
                 const event = document.createElement('div');
-                event.className = 'cal-event';
+                event.className = 'cal-event'
+                    + (durationMins <= 35 ? ' cal-event-compact' : '')
+                    + (dayIsOnline ? ' cal-event-online' : '');
                 const timeRangeText = `${formatMinutes12(interval.start)} – ${formatMinutes12(interval.end)}`;
-                event.title = `${courseName} (${timeRangeText})`;
+                event.title = `${courseName} (${timeRangeText})${dayIsOnline ? ' — أونلاين' : ''}`;
 
                 const titleEl = document.createElement('span');
                 titleEl.className = 'cal-event-title';
@@ -1340,6 +1395,12 @@ function renderCalendar(panel, schedule) {
 
                 event.appendChild(titleEl);
                 event.appendChild(timeEl);
+                if (dayIsOnline && durationMins > 35) {
+                    const modeEl = document.createElement('span');
+                    modeEl.className = 'cal-event-mode';
+                    modeEl.textContent = 'أونلاين';
+                    event.appendChild(modeEl);
+                }
                 event.style.background = color;
                 event.style.gridColumn = String(dayIdx + 2);
                 event.style.gridRow = `${startRow} / ${endRow}`;
@@ -1365,55 +1426,66 @@ async function exportSchedule(cardElement, rank, btnElement) {
         return;
     }
 
-    const wasOpen = cardElement.classList.contains('open');
-    const scrollWrap = cardElement.querySelector('.calendar-scroll-wrap');
-    const oldOverflow = scrollWrap ? scrollWrap.style.overflowX : '';
     const isMobile = window.innerWidth <= 768;
-    const oldWidth = cardElement.style.width;
-    const oldMaxWidth = cardElement.style.maxWidth;
 
     try {
         btnElement.textContent = 'جاري التصدير...';
         btnElement.disabled = true;
-
-        if (!wasOpen) cardElement.classList.add('open');
-        if (scrollWrap) scrollWrap.style.overflowX = 'visible';
-        if (isMobile) {
-            cardElement.style.width = '1024px';
-            cardElement.style.maxWidth = '1024px';
-        }
-
-        await new Promise(resolve => setTimeout(resolve, 50));
+        cardElement.dataset.exportTarget = '1';
 
         const canvas = await html2canvas(cardElement, {
             scale: window.devicePixelRatio > 1 ? 2 : 1.5,
             useCORS: true,
             backgroundColor: '#fffcec',
             windowWidth: isMobile ? 1024 : document.documentElement.offsetWidth,
-            width: isMobile ? 1024 : undefined
+            width: isMobile ? 1024 : undefined,
+            onclone(clonedDoc) {
+                const clonedCard = clonedDoc.querySelector('[data-export-target="1"]');
+                if (!clonedCard) return;
+                clonedCard.classList.add('open');
+                const clonedScroll = clonedCard.querySelector('.calendar-scroll-wrap');
+                if (clonedScroll) clonedScroll.style.overflowX = 'visible';
+                if (isMobile) {
+                    clonedCard.style.width = '1024px';
+                    clonedCard.style.maxWidth = '1024px';
+                }
+            }
         });
 
-        const imgData = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = imgData;
-        a.download = `schedule_${rank}.png`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        await new Promise((resolve, reject) => {
+            if (typeof canvas.toBlob === 'function') {
+                canvas.toBlob(blob => {
+                    if (!blob) {
+                        reject(new Error('Failed to generate PNG blob'));
+                        return;
+                    }
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `schedule_${rank}.png`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    resolve();
+                }, 'image/png');
+            } else {
+                const a = document.createElement('a');
+                a.href = canvas.toDataURL('image/png');
+                a.download = `schedule_${rank}.png`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                resolve();
+            }
+        });
 
         showToast(`تم تصدير الجدول رقم ${rank} كصورة بنجاح`);
     } catch (err) {
         console.error('Error exporting image:', err);
         showToast('حدث خطأ أثناء تصدير الصورة');
     } finally {
-        if (isMobile) {
-            cardElement.style.width = oldWidth;
-            cardElement.style.maxWidth = oldMaxWidth;
-        }
-        if (scrollWrap) {
-            scrollWrap.style.overflowX = oldOverflow;
-        }
-        if (!wasOpen) cardElement.classList.remove('open');
+        delete cardElement.dataset.exportTarget;
         btnElement.textContent = 'تصدير';
         btnElement.disabled = false;
     }
@@ -1476,6 +1548,8 @@ document.addEventListener('DOMContentLoaded', () => {
     checkDropdowns(Boolean(currentServer === 'center' && currentDegree));
 
     subCollegeSelect.addEventListener('change', () => {
+        stopScheduleWorker(true);
+        resultsStale = true;
         currentSubCollege = subCollegeSelect.value;
         saveSelectionsToStorage();
         if (currentServer === 'center' && currentDegree &&

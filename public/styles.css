@@ -15,7 +15,7 @@
     --paper: #fffcec;
     --paper-strong: #fffef5;
     --ink: #212121;
-    --muted: #6b6555;
+    --muted: #595344;
     --win-face: #f6eed1;
     --win-face-alt: #efe4be;
     --win-field: #fffdf5;
@@ -487,16 +487,14 @@ select:focus-visible,
 /* Preferences GroupBox */
 .win-groupbox {
     position: relative;
+    min-width: 0;
     margin: 14px 14px 4px;
-    padding: 14px 12px 10px;
+    padding: 10px 12px 10px;
     border: 2px groove var(--win-light);
     background: var(--win-face);
 }
 
 .win-groupbox-legend {
-    position: absolute;
-    top: -11px;
-    right: 12px;
     padding: 0 6px;
     background: var(--win-face);
     color: var(--green-dark);
@@ -1156,20 +1154,34 @@ select:focus-visible,
 
 .card-header {
     padding: 9px 12px;
-    cursor: pointer;
     background: var(--win-face-alt);
-}
-
-.schedule-card.open .card-header {
-    border-bottom: 2px groove var(--win-light);
-}
-
-.card-header-meta {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
+}
+
+.card-header-toggle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    text-align: right;
+    cursor: pointer;
+}
+
+.schedule-card.open .card-header {
+    border-bottom: 2px groove var(--win-light);
 }
 
 .card-header-right,
@@ -1366,6 +1378,14 @@ select:focus-visible,
     color: var(--muted);
 }
 
+.time-unscheduled {
+    display: inline-block;
+    padding: 1px 6px;
+    font-size: 11px;
+    background: var(--win-face-alt);
+    border: 1px dashed var(--win-shadow);
+}
+
 /* =================== Calendar View =================== */
 .calendar-panel {
     margin-top: 10px;
@@ -1379,7 +1399,7 @@ select:focus-visible,
 
 .calendar-grid {
     display: grid;
-    grid-template-columns: 66px repeat(6, minmax(80px, 1fr));
+    grid-template-columns: 66px repeat(var(--cal-days, 6), minmax(80px, 1fr));
     grid-template-rows: 30px repeat(24, 30px);
     grid-auto-rows: 30px;
     min-width: 580px;
@@ -1449,6 +1469,38 @@ select:focus-visible,
     font-weight: 600;
     opacity: 0.92;
     font-variant-numeric: tabular-nums;
+}
+
+.cal-event-compact {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1px 4px;
+    font-size: 10px;
+    line-height: 1.1;
+    gap: 4px;
+}
+
+.cal-event-compact .cal-event-title {
+    white-space: nowrap;
+}
+
+.cal-event-compact .cal-event-time {
+    font-size: 9px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.cal-event-online {
+    border: 1px dashed rgba(255, 255, 255, 0.85);
+}
+
+.cal-event-mode {
+    font-size: 9px;
+    font-weight: 700;
+    background: rgba(0, 0, 0, 0.28);
+    padding: 0 3px;
+    align-self: flex-start;
 }
 
 /* =================== Pagination =================== */
@@ -1559,10 +1611,19 @@ select:focus-visible,
 }
 
 /* =================== Toast =================== */
-.toast {
+.toast-container {
     position: fixed;
     right: 20px;
     bottom: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 2000;
+    pointer-events: none;
+    max-width: min(320px, calc(100vw - 32px));
+}
+
+.toast {
     background: var(--win-face);
     color: var(--ink);
     border-top: 2px solid var(--win-highlight);
@@ -1574,10 +1635,9 @@ select:focus-visible,
     opacity: 0;
     transform: translateY(8px);
     transition: opacity 0.2s ease, transform 0.2s ease;
-    z-index: 2000;
-    max-width: min(320px, calc(100vw - 32px));
     font-size: 13px;
     font-weight: 700;
+    pointer-events: auto;
 }
 
 .toast.show {
@@ -1665,8 +1725,17 @@ select:focus-visible,
         padding-right: 10px;
     }
 
-    .planner-toolbar,
-    .card-header-meta {
+    .planner-toolbar {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .card-header {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .card-header-toggle {
         flex-direction: column;
         align-items: flex-start;
     }
@@ -1787,7 +1856,7 @@ select:focus-visible,
     }
 
     .calendar-grid {
-        grid-template-columns: 54px repeat(6, minmax(72px, 1fr));
+        grid-template-columns: 54px repeat(var(--cal-days, 6), minmax(72px, 1fr));
         min-width: 490px;
     }
 
@@ -1810,11 +1879,14 @@ select:focus-visible,
         justify-content: center;
     }
 
-    .toast {
+    .toast-container {
         left: 12px;
         right: 12px;
         bottom: max(14px, env(safe-area-inset-bottom));
         max-width: none;
+    }
+
+    .toast {
         text-align: center;
     }
 }
