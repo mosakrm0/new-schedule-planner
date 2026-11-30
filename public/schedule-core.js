@@ -32,7 +32,7 @@
     }
 
     function normalizeAr(s) {
-        return (s || '')
+        return String(s == null ? '' : s)
             .replace(/\s+/g, ' ')
             .replace(/[ـ]/g, '')
             .replace(/[أإآ]/g, 'ا')
@@ -128,7 +128,10 @@
         if (sParts.length !== 2 || eParts.length !== 2) return { start: 0, end: 0 };
         const [h1, m1] = sParts;
         const [h2, m2] = eParts;
-        if (![h1, m1, h2, m2].every(Number.isFinite)) return { start: 0, end: 0 };
+        if (![h1, m1, h2, m2].every(Number.isInteger)) return { start: 0, end: 0 };
+        if (h1 < 0 || h1 > 23 || h2 < 0 || h2 > 23 || m1 < 0 || m1 > 59 || m2 < 0 || m2 > 59) {
+            return { start: 0, end: 0 };
+        }
 
         let sh;
         if (h1 >= 13 || h1 === 0) sh = h1;
@@ -147,6 +150,7 @@
             eh += 12;
             e = eh * 60 + m2;
         }
+        if (s >= e || e > 24 * 60) return { start: 0, end: 0 };
         return { start: s, end: e };
     }
 
@@ -168,6 +172,7 @@
                 validIdx++;
                 const slotIsOnline = mode === 'online' || slotModeToken === 'online';
                 const pair = parseSlotPairMinutes(slot.start, slot.end, slotIsOnline ? 'online' : mode);
+                if (pair.start >= pair.end || pair.end > 24 * 60) return null;
                 return {
                     days: slot.days,
                     dayMask: computeDayMask(slot.days),
@@ -175,7 +180,8 @@
                     end: pair.end,
                     isOnline: slotIsOnline
                 };
-            });
+            })
+            .filter(Boolean);
         return section;
     }
 

@@ -8,7 +8,7 @@
     <meta name="description" content="بوابة تنظيم الجداول الجامعية لطلاب جامعة البلقاء التطبيقية">
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230b7a41'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' font-family='Arial' font-weight='bold' fill='%23fff'%3EB%3C/text%3E%3C/svg%3E">
     <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
-    <link rel="stylesheet" href="styles.css?v=6">
+    <link rel="stylesheet" href="styles.css?v=7">
 </head>
 
 <body>
@@ -81,7 +81,7 @@
                                     <option value="">الكلية (الجميع)</option>
                                 </select>
                             </div>
-                            <button id="btnLoadData" class="btn-generate btn-load-data" disabled>
+                            <button type="button" id="btnLoadData" class="btn-generate btn-load-data" disabled>
                                 عرض المواد
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="1 4 1 10 7 10" />
@@ -176,13 +176,13 @@
                             <p>ابحث عن المواد، راقب الاختيارات، ثم ولّد أفضل الجداول المتاحة بدون تعارض.</p>
                         </div>
                         <div class="planner-actions">
-                            <button class="btn-generate" id="btnGenerate" disabled>
+                            <button type="button" class="btn-generate" id="btnGenerate" disabled>
                                 <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
                                 </svg>
                                 توليد الجداول
                             </button>
-                            <button class="btn-clear" id="btnClear">
+                            <button type="button" class="btn-clear" id="btnClear">
                                 <svg class="btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="3 6 5 6 21 6" />
                                     <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
@@ -275,14 +275,14 @@
                                 </div>
                             </div>
                         </div>
-                    </fieldset>
+                    </div>
                 </section>
             </main>
 
             <footer class="footer">
                 <div class="footer-content win-statusbar">
                     <div class="footer-section footer-dedication win-status-pane">
-                        <h4 class="footer-brand">مُنظّم الجداول الجامعية</h4>
+                        <h2 class="footer-brand">مُنظّم الجداول الجامعية</h2>
                         <p class="copyright">هذا الموقع اهداء إلى طلاب جامعة البلقاء التطبيقية. &copy; 2026 جميع الحقوق محفوظة.</p>
                     </div>
 
@@ -302,8 +302,8 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" integrity="sha512-dfX5uYVXzyU8+KHqj8bjo7UkOdg18PaOtpa48djpNbZHwExddghZ+ZmzWT06R5v6NSk3ZUfsH6FNEDepLx9hPQ==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha512-BNaRQnYJYiPSqHHDb58B0yaPfCu+Wgds8Gp/gU33kqBtgNS4tSPHuGibyoeqMV/TJlSKda6FXzoEyYGjTe+vXA==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
-    <script src="schedule-core.js?v=6" defer></script>
-    <script src="app.js?v=6" defer></script>
+    <script src="schedule-core.js?v=7" defer></script>
+    <script src="app.js?v=7" defer></script>
 </body>
 
 </html>

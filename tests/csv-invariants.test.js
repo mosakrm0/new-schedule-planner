@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { HEADERS } = require('../lib/scraper-utils');
 const { parseSectionSlots, buildCourseCatalog, getSectionMode } = require('../public/schedule-core');
 
 function parseCSVLine(line) {
@@ -34,9 +35,12 @@ test('all bundled CSV datasets parse with zero inverted or >12h slots', () => {
     assert.ok(files.length > 0, 'Expected CSV files in public/data');
 
     for (const file of files) {
-        const raw = fs.readFileSync(path.join(dataDir, file), 'utf8').replace(/^\uFEFF/, '');
+        const rawWithBom = fs.readFileSync(path.join(dataDir, file), 'utf8');
+        assert.equal(rawWithBom.charCodeAt(0), 0xFEFF, `${file} should include UTF-8 BOM`);
+        const raw = rawWithBom.replace(/^\uFEFF/, '');
         const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
         const headers = parseCSVLine(lines[0]);
+        assert.deepEqual(headers, HEADERS, `${file} header must match HEADERS`);
 
         for (let i = 1; i < lines.length; i++) {
             const values = parseCSVLine(lines[i]);

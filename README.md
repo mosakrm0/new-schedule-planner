@@ -63,6 +63,10 @@ ENABLE_HSTS_UPGRADE=false
 DISABLE_SCRAPER=false
 ```
 
+- `TRUST_PROXY`: Set to `true` (or hop count like `1`) when running behind a reverse proxy (Nginx, Cloudflare, Docker ingress) so `express-rate-limit` tracks client IPs rather than the proxy IP.
+- `ENABLE_HSTS_UPGRADE`: Set to `true` in HTTPS production to emit HSTS (`Strict-Transport-Security`) and CSP `upgrade-insecure-requests`.
+- `DATA_DIR`: Optional directory for scraped CSVs and `metadata.json` (recommended when running in Docker).
+
 ### Commands
 ```bash
 npm install
@@ -73,5 +77,5 @@ npm start    # Starts Express server on PORT (default 3000)
 ### Docker
 ```bash
 docker build -t bau-schedule-planner .
-docker run -p 3000:3000 bau-schedule-planner
+docker run -p 3000:3000 -v bau-data:/data -e DATA_DIR=/data bau-schedule-planner
 ```

@@ -347,3 +347,21 @@ test('solveSchedules auto-parses raw sections, excludes cancelled, and respects 
     const thursEvening = makeSection('TH', '1', 'خ 05:30 06:30');
     assert.equal(checkConflict(blended, thursEvening), true);
 });
+
+test('parseSlotPairMinutes and parseSectionSlots reject out-of-range and inverted time pairs', () => {
+    assert.deepEqual(parseSlotPairMinutes('25:90', '26:00', 'onsite'), { start: 0, end: 0 });
+    assert.deepEqual(parseSlotPairMinutes('14:00', '13:00', 'onsite'), { start: 0, end: 0 });
+
+    const malformed = parseSectionSlots({
+        'اسم المادة': 'BAD',
+        'ش.': '1',
+        'رقم المادة': 'BAD1',
+        'س.': '3',
+        'الاوقات': 'ح 25:90 26:00 || ن 14:00 13:00 || ث 09:00 10:00',
+        'القاعات': '101',
+        'الحالة': 'متاحة',
+        'ملاحظات': ''
+    });
+    assert.equal(malformed._parsedSlots.length, 1);
+    assert.deepEqual(malformed._parsedSlots[0].days, ['ث']);
+});

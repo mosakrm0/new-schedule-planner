@@ -12,8 +12,6 @@
     --green-dark: #07592f;
     --green-soft: rgba(11, 122, 65, 0.12);
     --green-border: rgba(11, 122, 65, 0.32);
-    --paper: #fffcec;
-    --paper-strong: #fffef5;
     --ink: #212121;
     --muted: #595344;
     --win-face: #f6eed1;
@@ -23,10 +21,6 @@
     --win-light: #faf5e1;
     --win-shadow: #9b8f69;
     --win-dark: #47402d;
-    --win-bevel-raised: inset 1px 1px 0 var(--win-highlight), inset -1px -1px 0 var(--win-shadow), 1px 1px 0 var(--win-dark), -1px -1px 0 var(--win-light);
-    --win-bevel-sunken: inset 1px 1px 0 var(--win-dark), inset -1px -1px 0 var(--win-highlight), inset 2px 2px 0 var(--win-shadow), inset -2px -2px 0 var(--win-light);
-    --win-bevel-btn: inset -1px -1px 0 var(--win-dark), inset 1px 1px 0 var(--win-highlight), inset -2px -2px 0 var(--win-shadow), inset 2px 2px 0 var(--win-light);
-    --win-bevel-btn-pressed: inset 1px 1px 0 var(--win-dark), inset -1px -1px 0 var(--win-highlight), inset 2px 2px 0 var(--win-shadow);
     --font: Tahoma, Arial, Helvetica, sans-serif;
 }
 
@@ -804,11 +798,18 @@ select:focus-visible,
 }
 
 .course-item.all-closed {
-    opacity: 0.6;
+    background: #f3ead0;
+    border: 1px dashed var(--win-shadow);
+    color: #524a38;
+}
+
+.course-item.all-closed .course-name {
+    color: #524a38;
 }
 
 .course-item.duplicate-selected {
-    opacity: 0.68;
+    background: #f7f1db;
+    border: 1px dotted var(--win-shadow);
 }
 
 .custom-checkbox {
@@ -1386,6 +1387,16 @@ select:focus-visible,
     border: 1px dashed var(--win-shadow);
 }
 
+.unscheduled-notice {
+    margin-top: 8px;
+    padding: 6px 10px;
+    background: #fff8db;
+    border: 1px solid #9a6700;
+    color: #7c5200;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
 /* =================== Calendar View =================== */
 .calendar-panel {
     margin-top: 10px;
@@ -1945,5 +1956,20 @@ select:focus-visible,
 @media (max-width: 360px) {
     .section-row {
         grid-template-columns: 1fr;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html {
+        scroll-behavior: auto;
+    }
+
+    .skeleton-bar,
+    .skeleton-card {
+        animation: none;
+    }
+
+    .toast {
+        transition: none;
     }
 }

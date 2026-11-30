@@ -13,7 +13,13 @@ fs.writeFileSync(path.join(tmpDataDir, 'test.csv.tmp'), 'secret-tmp', 'utf8');
 process.env.DISABLE_SCRAPER = 'true';
 process.env.DATA_DIR = tmpDataDir;
 
-const { app, sendRMI, writeMetadataAtomic, _setMetadataPathForTests } = require('../server');
+const {
+    app,
+    sendRMI,
+    readResponseTextWithLimit,
+    writeMetadataAtomic,
+    _setMetadataPathForTests
+} = require('../server');
 
 let server;
 let baseUrl;
@@ -89,4 +95,49 @@ test('writeMetadataAtomic recovers after a simulated write failure', async () =>
     await writeMetadataAtomic({ lastUpdate: '2026-05-31T00:00:00.000Z', files: { test_3: '2026-05-31T00:00:00.000Z' } });
     const saved = JSON.parse(fs.readFileSync(tmpMetaPath, 'utf8'));
     assert.equal(saved.lastUpdate, '2026-05-31T00:00:00.000Z');
+});
+
+test('concurrent writeMetadataAtomic updater calls preserve all file keys without losing updates', async () => {
+    _setMetadataPathForTests(tmpMetaPath);
+    await writeMetadataAtomic({ lastUpdate: null, files: {} });
+
+    await Promise.all([
+        writeMetadataAtomic(cur => ({
+            lastUpdate: '2026-06-01T00:00:01.000Z',
+            files: { ...(cur?.files || {}), center_3: '2026-06-01T00:00:01.000Z' }
+        })),
+        writeMetadataAtomic(cur => ({
+            lastUpdate: '2026-06-01T00:00:02.000Z',
+            files: { ...(cur?.files || {}), fet_3: '2026-06-01T00:00:02.000Z' }
+        }))
+    ]);
+
+    const saved = JSON.parse(fs.readFileSync(tmpMetaPath, 'utf8'));
+    assert.equal(saved.files.center_3, '2026-06-01T00:00:01.000Z');
+    assert.equal(saved.files.fet_3, '2026-06-01T00:00:02.000Z');
+});
+
+test('readResponseTextWithLimit aborts chunked responses exceeding maxBytes without Content-Length', async () => {
+    const mockSrv = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.write('a'.repeat(512));
+        res.write('b'.repeat(512));
+        res.end();
+    });
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    const { port } = mockSrv.address();
+    try {
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        await assert.rejects(() => readResponseTextWithLimit(res, 600), /exceeded max size/);
+    } finally {
+        await new Promise(resolve => mockSrv.close(resolve));
+    }
+});
+
+test('security headers omit HSTS when ENABLE_HSTS_UPGRADE is false and /data includes rate-limit headers', async () => {
+    fs.writeFileSync(path.join(tmpDataDir, 'sample.csv'), '\uFEFFcol1\nval1\n', 'utf8');
+    const res = await fetch(`${baseUrl}/data/sample.csv`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('strict-transport-security'), null);
+    assert.ok(res.headers.get('ratelimit') || res.headers.get('ratelimit-limit'));
 });

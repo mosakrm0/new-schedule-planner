@@ -2,6 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
     safeParseArray,
+    safeParseArrayStrict,
+    sanitizeCsvCell,
+    detectRowSlotMode,
     stripHtml,
     processScrapedRows,
     shouldAcceptScrape
@@ -114,4 +117,20 @@ test('processScrapedRows preserves ملاحظات and per-slot نمط الاوق
     assert.equal(out[0]['نمط الاوقات'], 'onsite || online');
     assert.equal(out[0]['ملاحظات'], 'مدمج');
     assert.equal(out[0]['القاعات'], '6ج / ONLINE');
+});
+
+test('detectRowSlotMode, safeParseArrayStrict, and sanitizeCsvCell handle edge cases', () => {
+    assert.equal(detectRowSlotMode({ 'القاعات': '6ج', 'الاوقات': 'ن 10:00 11:00', 'ملاحظات': 'مدمج' }), 'onsite');
+    assert.equal(detectRowSlotMode({ 'القاعات': 'ONLINE', 'الاوقات': 'ر 05:00 07:00', 'ملاحظات': 'مدمج' }), 'online');
+    assert.equal(detectRowSlotMode({ 'القاعات': '101', 'الاوقات': 'ح 08:00 09:00', 'ملاحظات': '' }), 'onsite');
+
+    assert.deepEqual(safeParseArrayStrict('[]'), { ok: true, items: [] });
+    assert.deepEqual(safeParseArrayStrict('<html>503</html>'), { ok: false, items: [] });
+
+    assert.equal(sanitizeCsvCell('=CMD()'), "'=CMD()");
+    assert.equal(sanitizeCsvCell('+123'), "'+123");
+    assert.equal(sanitizeCsvCell('@SUM(A1)'), "'@SUM(A1)");
+    assert.equal(sanitizeCsvCell('-SUM(A1)'), "'-SUM(A1)");
+    assert.equal(sanitizeCsvCell('—'), '—');
+    assert.equal(sanitizeCsvCell('08:30 - 09:30'), '08:30 - 09:30');
 });

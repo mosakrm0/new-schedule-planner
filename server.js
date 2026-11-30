@@ -1,5 +1,4 @@
-require('dotenv').config();
-
+const dotenv = require('dotenv');
 const express = require('express');
 const compression = require('compression');
 const fs = require('fs');
@@ -12,12 +11,27 @@ const {
     SKIP_COLLEGES,
     STATUS_DESC,
     toStr,
-    safeParseArray,
+    safeParseArrayStrict,
+    sanitizeCsvCell,
     stripHtml,
     cleanRoomField,
     processScrapedRows,
     shouldAcceptScrape
 } = require('./lib/scraper-utils');
+
+const ALLOWED_ENV_KEYS = ['PORT', 'TRUST_PROXY', 'DATA_DIR', 'ENABLE_HSTS_UPGRADE', 'DISABLE_SCRAPER'];
+(function loadAllowlistedEnv() {
+    const envPath = path.join(__dirname, '.env');
+    try {
+        const raw = fs.readFileSync(envPath, 'utf8');
+        const parsed = dotenv.parse(raw);
+        for (const key of ALLOWED_ENV_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(parsed, key) && process.env[key] === undefined) {
+                process.env[key] = parsed[key];
+            }
+        }
+    } catch { /* no .env file */ }
+})();
 
 const app = express();
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'public', 'data');
@@ -30,7 +44,10 @@ if (trustProxyEnv === 'true') {
     app.set('trust proxy', Number.parseInt(trustProxyEnv, 10));
 }
 
+const enableHstsUpgrade = process.env.ENABLE_HSTS_UPGRADE === 'true';
+
 app.use(helmet({
+    hsts: enableHstsUpgrade ? undefined : false,
     contentSecurityPolicy: {
         directives: {
             defaultSrc: ["'self'"],
@@ -40,7 +57,7 @@ app.use(helmet({
             connectSrc: ["'self'"],
             imgSrc: ["'self'", 'data:', 'blob:'],
             workerSrc: ["'self'"],
-            upgradeInsecureRequests: process.env.ENABLE_HSTS_UPGRADE === 'true' ? [] : null
+            upgradeInsecureRequests: enableHstsUpgrade ? [] : null
         }
     }
 }));
@@ -54,6 +71,13 @@ const apiLimiter = rateLimit({
     legacyHeaders: false
 });
 
+const dataLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false
+});
+
 // Block direct access to temporary atomic-write files
 app.use((req, res, next) => {
     if (req.path.toLowerCase().endsWith('.tmp')) {
@@ -61,6 +85,8 @@ app.use((req, res, next) => {
     }
     next();
 });
+
+app.use('/data', dataLimiter);
 
 if (process.env.DATA_DIR) {
     app.use('/data', express.static(DATA_DIR, {
@@ -128,10 +154,13 @@ let metadataWriteChain = Promise.resolve();
 let scraperRunning = false;
 let lastScrapeAttemptMs = 0;
 let lastScrapeHadFailures = false;
+const failedServers = new Map();
 let scraperAbortController = null;
 let startupTimer = null;
 let scrapeInterval = null;
 let httpServer = null;
+let shuttingDown = false;
+let signalsRegistered = false;
 
 function _setMetadataPathForTests(p) {
     META_PATH = p;
@@ -154,13 +183,18 @@ function loadMetadataSync() {
 
 loadMetadataSync();
 
-function writeMetadataAtomic(snapshot) {
+function writeMetadataAtomic(snapshotOrUpdater) {
     const next = metadataWriteChain.catch(() => {}).then(async () => {
+        const current = cachedMetadata || loadMetadataSync() || { lastUpdate: null, files: {} };
+        const snapshot = typeof snapshotOrUpdater === 'function'
+            ? snapshotOrUpdater(current)
+            : snapshotOrUpdater;
         const metaTmpPath = `${META_PATH}.tmp`;
         try {
             await fs.promises.writeFile(metaTmpPath, JSON.stringify(snapshot), 'utf8');
             await fs.promises.rename(metaTmpPath, META_PATH);
             cachedMetadata = snapshot;
+            return snapshot;
         } catch (err) {
             await fs.promises.unlink(metaTmpPath).catch(() => {});
             throw err;
@@ -168,6 +202,41 @@ function writeMetadataAtomic(snapshot) {
     });
     metadataWriteChain = next.catch(() => {});
     return next;
+}
+
+async function readResponseTextWithLimit(res, maxBytes) {
+    if (!res.body || typeof res.body.getReader !== 'function') {
+        const text = await res.text();
+        if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+            throw new Error('Response body exceeded max size');
+        }
+        return text;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    const chunks = [];
+    let totalBytes = 0;
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+                totalBytes += value.byteLength;
+                if (totalBytes > maxBytes) {
+                    await reader.cancel().catch(() => {});
+                    throw new Error('Response body exceeded max size');
+                }
+                chunks.push(decoder.decode(value, { stream: true }));
+            }
+        }
+        chunks.push(decoder.decode());
+        return chunks.join('');
+    } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+    }
 }
 
 async function sendRMI(url, params, maxRetries = 2, signal = null) {
@@ -205,11 +274,7 @@ async function sendRMI(url, params, maxRetries = 2, signal = null) {
             if (Number.isFinite(contentLength) && contentLength > MAX_RMI_BYTES) {
                 throw new Error(`Response too large (${contentLength} bytes)`);
             }
-            const text = await res.text();
-            if (Buffer.byteLength(text, 'utf8') > MAX_RMI_BYTES) {
-                throw new Error('Response body exceeded max size');
-            }
-            return text;
+            return await readResponseTextWithLimit(res, MAX_RMI_BYTES);
         } catch (err) {
             if ((err && typeof err.status === 'number' && err.status < 500)
                 || (signal && signal.aborted)
@@ -230,8 +295,12 @@ async function scrapeServer(server, metadata, signal = null) {
         return { wroteAny: false, hadFailures: true };
     }
 
-    const colleges = safeParseArray(collegesRaw);
-    const filteredColleges = colleges.filter(c => c.name && !SKIP_COLLEGES.includes(toStr(c.name).trim()));
+    const collegesParsed = safeParseArrayStrict(collegesRaw);
+    if (!collegesParsed.ok) {
+        console.warn(`[Scraper] Invalid getColleges payload for ${server.name}. Skipping.`);
+        return { wroteAny: false, hadFailures: true };
+    }
+    const filteredColleges = collegesParsed.items.filter(c => c.name && !SKIP_COLLEGES.includes(toStr(c.name).trim()));
     if (!filteredColleges.length) {
         console.warn(`[Scraper] No colleges found for ${server.name}. Skipping.`);
         return { wroteAny: false, hadFailures: true };
@@ -256,8 +325,13 @@ async function scrapeServer(server, metadata, signal = null) {
             continue;
         }
 
-        const departments = safeParseArray(deptsRaw);
-        const activeDepts = departments.filter(d => d.name && !EXCLUDED_DEPTS.includes(toStr(d.name).trim()));
+        const deptsParsed = safeParseArrayStrict(deptsRaw);
+        if (!deptsParsed.ok) {
+            deptFetchFailed = true;
+            console.warn(`[Scraper] Invalid getDepartments payload for ${collegeName}`);
+            continue;
+        }
+        const activeDepts = deptsParsed.items.filter(d => d.name && !EXCLUDED_DEPTS.includes(toStr(d.name).trim()));
         if (activeDepts.length > 0) {
             collegeDepts.push({ college, collegeName, activeDepts });
         }
@@ -290,7 +364,12 @@ async function scrapeServer(server, metadata, signal = null) {
                         continue;
                     }
 
-                    const pageCount = Math.min(Math.max(0, parseInt(countRaw, 10) || 0), MAX_PAGES_PER_DEPT);
+                    const trimmedCount = toStr(countRaw).trim();
+                    if (!/^\d+$/.test(trimmedCount)) {
+                        hadFailures = true;
+                        continue;
+                    }
+                    const pageCount = Math.min(Math.max(0, Number.parseInt(trimmedCount, 10) || 0), MAX_PAGES_PER_DEPT);
                     if (pageCount === 0) continue;
 
                     for (let page = 1; page <= pageCount; page++) {
@@ -309,7 +388,12 @@ async function scrapeServer(server, metadata, signal = null) {
                             continue;
                         }
 
-                        safeParseArray(coursesRaw).forEach(c => {
+                        const coursesParsed = safeParseArrayStrict(coursesRaw);
+                        if (!coursesParsed.ok) {
+                            hadFailures = true;
+                            continue;
+                        }
+                        coursesParsed.items.forEach(c => {
                             const row = [
                                 toStr(c.no).trim(),
                                 toStr(c.name).trim(),
@@ -353,7 +437,7 @@ async function scrapeServer(server, metadata, signal = null) {
             const lastFileMs = lastFileIso ? new Date(lastFileIso).getTime() : NaN;
             const isFresh = Number.isFinite(lastFileMs) && (Date.now() - lastFileMs) <= STALE_DATA_MS;
 
-            if (hadFailures && prevCount > 0 && (isFresh || processed.length < prevCount * 0.8)) {
+            if (hadFailures && prevCount > 0 && (isFresh || processed.length < prevCount * 0.95)) {
                 console.warn(`[Scraper] Partial fetch failures for ${fileKey}; preserving existing intact dataset.`);
                 continue;
             }
@@ -366,7 +450,7 @@ async function scrapeServer(server, metadata, signal = null) {
             const csvLines = [HEADERS.join(',')];
             processed.forEach(r => {
                 csvLines.push(HEADERS.map(h => {
-                    const cleanCell = toStr(r[h]).replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
+                    const cleanCell = sanitizeCsvCell(r[h]).replace(/"/g, '""');
                     return `"${cleanCell}"`;
                 }).join(','));
             });
@@ -381,11 +465,10 @@ async function scrapeServer(server, metadata, signal = null) {
             }
 
             const nowIso = new Date().toISOString();
-            const snapshot = {
+            await writeMetadataAtomic(current => ({
                 lastUpdate: nowIso,
-                files: { ...metadata.files, [fileKey]: nowIso }
-            };
-            await writeMetadataAtomic(snapshot);
+                files: { ...(current?.files || {}), [fileKey]: nowIso }
+            }));
             metadata.files[fileKey] = nowIso;
             metadata.lastUpdate = nowIso;
             wroteAny = true;
@@ -399,17 +482,18 @@ async function scrapeServer(server, metadata, signal = null) {
     return { wroteAny, hadFailures: anyDegreeFailed };
 }
 
-async function runScraperJob() {
+async function runScraperJob(targetServers = SERVERS) {
     if (scraperRunning) {
         console.log('[Scraper] Already running, skipping.');
         return;
     }
+    const list = Array.isArray(targetServers) && targetServers.length > 0 ? targetServers : SERVERS;
     scraperRunning = true;
     lastScrapeAttemptMs = Date.now();
     scraperAbortController = new AbortController();
     let anyServerFailed = false;
     try {
-        console.log('[Scraper] Starting comprehensive data pull for all servers...');
+        console.log(`[Scraper] Starting data pull for ${list.length} server(s)...`);
         await fs.promises.mkdir(DATA_DIR, { recursive: true });
         let metadata = { lastUpdate: null, files: {} };
 
@@ -422,19 +506,30 @@ async function runScraperJob() {
             }
         } catch { /* ignore if no metadata */ }
 
-        const queue = [...SERVERS];
+        const queue = [...list];
         const workers = Array.from({ length: Math.min(SCRAPE_CONCURRENCY, queue.length) }, async () => {
             while (queue.length > 0 && !scraperAbortController.signal.aborted) {
                 const srv = queue.shift();
                 if (!srv) break;
-                const res = await scrapeServer(srv, metadata, scraperAbortController.signal);
-                if (res && res.hadFailures) anyServerFailed = true;
+                try {
+                    const res = await scrapeServer(srv, metadata, scraperAbortController.signal);
+                    if (res && res.hadFailures) {
+                        anyServerFailed = true;
+                        failedServers.set(srv.key, Date.now());
+                    } else {
+                        failedServers.delete(srv.key);
+                    }
+                } catch (srvErr) {
+                    anyServerFailed = true;
+                    failedServers.set(srv.key, Date.now());
+                    console.error(`[Scraper] Unexpected error for ${srv.key}:`, srvErr.message);
+                }
             }
         });
         await Promise.all(workers);
 
-        lastScrapeHadFailures = anyServerFailed;
-        console.log('[Scraper] Done with all servers.');
+        lastScrapeHadFailures = failedServers.size > 0 || anyServerFailed;
+        console.log('[Scraper] Done.');
     } catch (err) {
         lastScrapeHadFailures = true;
         console.error('[Scraper] Error:', err);
@@ -445,23 +540,47 @@ async function runScraperJob() {
 }
 
 async function maybeRunScraperJob() {
-    if (lastScrapeAttemptMs && (Date.now() - lastScrapeAttemptMs) < SCRAPE_RETRY_COOLDOWN_MS) {
+    const now = Date.now();
+    if (lastScrapeAttemptMs && (now - lastScrapeAttemptMs) < SCRAPE_RETRY_COOLDOWN_MS) {
         return;
     }
-    if (!lastScrapeHadFailures) {
-        try {
-            const raw = await fs.promises.readFile(META_PATH, 'utf8');
-            const { lastUpdate } = JSON.parse(raw);
-            if (lastUpdate) {
-                const ageMs = Date.now() - new Date(lastUpdate).getTime();
-                if (ageMs < SCRAPE_INTERVAL_MS) {
-                    console.log(`[Scraper] Data is fresh (${Math.round(ageMs / 60000)}m old), skipping.`);
-                    return;
-                }
-            }
-        } catch { /* no file yet — proceed */ }
+
+    let meta = null;
+    try {
+        const raw = await fs.promises.readFile(META_PATH, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+            meta = parsed;
+        }
+    } catch { /* no file yet — proceed */ }
+
+    if (!meta || !meta.lastUpdate) {
+        return runScraperJob(SERVERS);
     }
-    return runScraperJob();
+
+    const fileMap = meta.files && typeof meta.files === 'object' ? meta.files : {};
+    const dueServers = SERVERS.filter(srv => {
+        const failedAt = failedServers.get(srv.key);
+        if (failedAt && (now - failedAt) >= SCRAPE_RETRY_COOLDOWN_MS) {
+            return true;
+        }
+        const timestamps = DEGREES
+            .map(deg => fileMap[`${srv.key}_${deg.id}`])
+            .filter(Boolean)
+            .map(iso => new Date(iso).getTime())
+            .filter(Number.isFinite);
+        if (timestamps.length === 0) return true;
+        const newestMs = Math.max(...timestamps);
+        return (now - newestMs) >= SCRAPE_INTERVAL_MS;
+    });
+
+    if (dueServers.length === 0) {
+        const ageMs = now - new Date(meta.lastUpdate).getTime();
+        console.log(`[Scraper] Data is fresh (${Math.round(ageMs / 60000)}m old), skipping.`);
+        return;
+    }
+
+    return runScraperJob(dueServers);
 }
 
 app.get('/last-update', apiLimiter, async (req, res) => {
@@ -499,6 +618,8 @@ app.use((err, req, res, next) => {
 });
 
 function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[Server] Received ${signal}, shutting down gracefully...`);
     if (startupTimer) clearTimeout(startupTimer);
     if (scrapeInterval) clearInterval(scrapeInterval);
@@ -510,6 +631,8 @@ function shutdown(signal) {
 
     if (httpServer) {
         httpServer.close(finish);
+        httpServer.closeIdleConnections?.();
+        setTimeout(() => httpServer.closeAllConnections?.(), 3000).unref();
     } else {
         finish();
     }
@@ -529,8 +652,11 @@ function startServer() {
         process.exit(1);
     });
 
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('SIGINT', () => shutdown('SIGINT'));
+    if (!signalsRegistered) {
+        signalsRegistered = true;
+        process.once('SIGTERM', () => shutdown('SIGTERM'));
+        process.once('SIGINT', () => shutdown('SIGINT'));
+    }
     return httpServer;
 }
 
@@ -540,6 +666,9 @@ if (require.main === module) {
 
 module.exports = {
     app,
+    SERVERS,
+    dataLimiter,
+    readResponseTextWithLimit,
     sendRMI,
     writeMetadataAtomic,
     scrapeServer,

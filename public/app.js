@@ -286,6 +286,14 @@ async function preloadSubColleges(degree) {
     }
 }
 
+function courseMatchesSubCollege(courseKey) {
+    if (currentServer !== 'center' || !currentSubCollege) return true;
+    const secs = coursesByKey[courseKey];
+    if (!secs || secs.length === 0) return false;
+    const normSub = normalizeAr(currentSubCollege);
+    return secs.some(s => normalizeAr(s['الكلية']) === normSub || String(s['الكلية'] || '').trim() === 'عام');
+}
+
 function stopScheduleWorker(terminate = false) {
     if ((terminate || workerBusy) && scheduleWorker) {
         scheduleWorker.terminate();
@@ -342,13 +350,7 @@ async function loadCSV(forceRevalidate) {
             populateSubColleges(rawSections);
         }
 
-        if (currentServer === 'center' && currentSubCollege) {
-            const normSub = normalizeAr(currentSubCollege);
-            allSections = rawSections.filter(s => normalizeAr(s['الكلية']) === normSub || String(s['الكلية'] || '').trim() === 'عام');
-        } else {
-            allSections = rawSections;
-        }
-
+        allSections = rawSections;
         allSections.forEach(section => parseSectionSlots(section));
 
         const catalog = buildCourseCatalog(allSections);
@@ -418,6 +420,19 @@ async function loadCSV(forceRevalidate) {
     } catch (err) {
         if (err && err.name === 'AbortError') return;
         console.error('Error loading CSV:', err);
+        allSections = [];
+        coursesByKey = {};
+        courseMetaByKey = {};
+        coursesByDept = {};
+        aliasKeyToCanonical = {};
+        const totalCoursesEl = document.getElementById('totalCoursesCount');
+        const totalSectionsEl = document.getElementById('totalSectionsCount');
+        const totalDeptsEl = document.getElementById('totalDeptsCount');
+        if (totalCoursesEl) totalCoursesEl.textContent = '--';
+        if (totalSectionsEl) totalSectionsEl.textContent = '--';
+        if (totalDeptsEl) totalDeptsEl.textContent = '--';
+        updateSelectedCountUI();
+        renderSelectedPanel();
         courseList.innerHTML = `
             <div class="course-list-error">
                 تعذّر تحميل بيانات المواد.<br>
@@ -462,10 +477,17 @@ function formatTimeSlotsHTML(section) {
 
 // =================== Stats & Metadata ===================
 function updateStats() {
-    document.getElementById('totalCoursesCount').textContent = Object.keys(coursesByKey).length;
-    const totalSections = Object.values(coursesByKey).reduce((sum, secs) => sum + secs.length, 0);
+    const visibleKeys = Object.keys(coursesByKey).filter(courseMatchesSubCollege);
+    const visibleDepts = new Set();
+    let totalSections = 0;
+    visibleKeys.forEach(key => {
+        totalSections += (coursesByKey[key] || []).length;
+        const dept = courseMetaByKey[key]?.dept;
+        if (dept) visibleDepts.add(dept);
+    });
+    document.getElementById('totalCoursesCount').textContent = visibleKeys.length;
     document.getElementById('totalSectionsCount').textContent = totalSections;
-    document.getElementById('totalDeptsCount').textContent = Object.keys(coursesByDept).length;
+    document.getElementById('totalDeptsCount').textContent = visibleDepts.size;
 }
 
 function showLastUpdate(dateOrStr) {
@@ -517,7 +539,7 @@ function updateDegreeAvailability() {
 
 let currentLastUpdate = null;
 
-async function fetchLastUpdate() {
+async function fetchLastUpdate(skipAutoReload = false) {
     try {
         const res = await fetch('/last-update', { cache: 'no-store' });
         if (!res.ok) return;
@@ -534,7 +556,7 @@ async function fetchLastUpdate() {
         const fileTime = data?.files?.[fileKey] || data?.lastUpdate;
 
         if (fileTime) {
-            if (currentLastUpdate && currentLastUpdate !== fileTime) {
+            if (!skipAutoReload && currentLastUpdate && currentLastUpdate !== fileTime) {
                 const hadVisibleResults = currentSchedules.length > 0 || Boolean(lastConflictReason);
                 await loadCSV(true);
                 showToast('تم تحديث بيانات المواد تلقائياً');
@@ -577,8 +599,8 @@ function renderCourseList(filter = '') {
     const selectedByNormName = getSelectedByNormName();
     const fragment = document.createDocumentFragment();
 
-    depts.forEach(dept => {
-        let courseKeys = coursesByDept[dept] || [];
+    depts.forEach((dept, deptIdx) => {
+        let courseKeys = (coursesByDept[dept] || []).filter(courseMatchesSubCollege);
         if (normFilter) {
             courseKeys = courseKeys.filter(key => {
                 const meta = courseMetaByKey[key];
@@ -593,6 +615,7 @@ function renderCourseList(filter = '') {
         if (courseKeys.length === 0) return;
 
         const isOpen = Boolean(normFilter) || expandedDepts.has(dept);
+        const panelId = `dept-panel-${deptIdx}`;
         const group = document.createElement('div');
         group.className = 'level-group' + (isOpen ? ' open' : '');
 
@@ -605,6 +628,7 @@ function renderCourseList(filter = '') {
             <span class="level-chevron">◀</span>`;
         header.setAttribute('tabindex', '0');
         header.setAttribute('role', 'button');
+        header.setAttribute('aria-controls', panelId);
         header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
         header.addEventListener('click', () => {
             const nowOpen = group.classList.toggle('open');
@@ -621,6 +645,7 @@ function renderCourseList(filter = '') {
 
         const levelCourses = document.createElement('div');
         levelCourses.className = 'level-courses';
+        levelCourses.id = panelId;
 
         courseKeys.forEach(key => {
             const meta = courseMetaByKey[key];
@@ -639,6 +664,9 @@ function renderCourseList(filter = '') {
             item.setAttribute('tabindex', '0');
             item.setAttribute('role', 'checkbox');
             item.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+            if (conflictingKey) {
+                item.setAttribute('aria-disabled', 'true');
+            }
 
             const countText = userPrefs.openOnly
                 ? `${openCount}/${sections.length} متاحة`
@@ -697,7 +725,7 @@ function updateSelectedCountUI() {
     if (creditsNumEl) creditsNumEl.textContent = credits;
     const creditsBadgeEl = document.getElementById('selectedCreditsBadge');
     if (creditsBadgeEl) creditsBadgeEl.textContent = `${credits} ساعة معتمدة`;
-    document.getElementById('btnGenerate').disabled = count === 0;
+    document.getElementById('btnGenerate').disabled = workerBusy || count === 0;
 }
 
 function getSelectedByNormName() {
@@ -733,6 +761,11 @@ function syncAllCourseItemStates() {
         node.classList.toggle('selected', isSelected);
         node.classList.toggle('duplicate-selected', isDupSelected);
         node.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+        if (isDupSelected) {
+            node.setAttribute('aria-disabled', 'true');
+        } else {
+            node.removeAttribute('aria-disabled');
+        }
     });
 }
 
@@ -754,6 +787,10 @@ function toggleCourse(el, courseKey) {
         selectedCourses.add(courseKey);
     } else {
         selectedCourses.delete(courseKey);
+    }
+    if (workerBusy) {
+        solveRequestSeq++;
+        stopScheduleWorker(true);
     }
     resultsStale = true;
     syncAllCourseItemStates();
@@ -834,11 +871,44 @@ function renderSelectedPanel() {
 
 function removeCourse(key) {
     selectedCourses.delete(key);
+    if (workerBusy) {
+        solveRequestSeq++;
+        stopScheduleWorker(true);
+    }
     resultsStale = true;
     updateSelectedCountUI();
     syncAllCourseItemStates();
     renderSelectedPanel();
     saveSelectionsToStorage();
+}
+
+function applySolveResult(data) {
+    const {
+        scoredSchedules,
+        validSchedules,
+        totalFound,
+        wasCapped,
+        stoppedEarly,
+        incompatiblePairs,
+        incompatiblePairTuples,
+        conflictReason,
+        filteredOutCourses
+    } = data || {};
+
+    lastSortedSchedules = scoredSchedules || (validSchedules || []).map(s => ({
+        schedule: s,
+        score: scoreSchedule(s, userPrefs.sortMode)
+    }));
+    currentSchedules = lastSortedSchedules.map(item => item.schedule);
+    lastTotalFound = totalFound || currentSchedules.length;
+    lastWasCapped = Boolean(wasCapped);
+    lastStoppedEarly = Boolean(stoppedEarly);
+    lastConflicts = incompatiblePairs || [];
+    lastConflictTuples = incompatiblePairTuples || [];
+    lastConflictReason = conflictReason || '';
+    lastFilteredOutCourses = filteredOutCourses || [];
+    currentPage = 1;
+    renderResults();
 }
 
 // =================== Schedule Generation (Web Worker) ===================
@@ -903,49 +973,16 @@ function generateSchedules() {
     const btnGenerate = document.getElementById('btnGenerate');
     btnGenerate.disabled = true;
 
-    if (!scheduleWorker) {
-        scheduleWorker = new Worker('./worker.js?v=6');
-    }
-
     const requestId = ++solveRequestSeq;
+    const solveOptions = {
+        maxSchedules: 100,
+        sortMode: userPrefs.sortMode,
+        openOnly: userPrefs.openOnly,
+        excludedDays: userPrefs.excludedDays
+    };
     workerBusy = true;
 
-    scheduleWorker.onmessage = function (e) {
-        const payload = e.data || {};
-        if (payload.requestId != null && payload.requestId !== solveRequestSeq) return;
-        const data = payload.result || payload;
-
-        const {
-            scoredSchedules,
-            validSchedules,
-            totalFound,
-            wasCapped,
-            stoppedEarly,
-            incompatiblePairs,
-            incompatiblePairTuples,
-            conflictReason,
-            filteredOutCourses
-        } = data;
-
-        lastSortedSchedules = scoredSchedules || (validSchedules || []).map(s => ({
-            schedule: s,
-            score: scoreSchedule(s, userPrefs.sortMode)
-        }));
-        currentSchedules = lastSortedSchedules.map(item => item.schedule);
-        lastTotalFound = totalFound || currentSchedules.length;
-        lastWasCapped = Boolean(wasCapped);
-        lastStoppedEarly = Boolean(stoppedEarly);
-        lastConflicts = incompatiblePairs || [];
-        lastConflictTuples = incompatiblePairTuples || [];
-        lastConflictReason = conflictReason || '';
-        lastFilteredOutCourses = filteredOutCourses || [];
-        currentPage = 1;
-        renderResults();
-        workerBusy = false;
-        stopScheduleWorker(false);
-    };
-
-    scheduleWorker.onerror = function (err) {
+    const showWorkerError = err => {
         console.error('Worker error:', err);
         resultsArea.innerHTML = `
             <div class="no-results">
@@ -956,16 +993,47 @@ function generateSchedules() {
         stopScheduleWorker(true);
     };
 
-    scheduleWorker.postMessage({
-        requestId,
-        coursesSections,
-        options: {
-            maxSchedules: 100,
-            sortMode: userPrefs.sortMode,
-            openOnly: userPrefs.openOnly,
-            excludedDays: userPrefs.excludedDays
+    try {
+        if (!scheduleWorker && typeof Worker !== 'undefined') {
+            scheduleWorker = new Worker('./worker.js?v=7');
         }
-    });
+        if (scheduleWorker) {
+            scheduleWorker.onmessage = function (e) {
+                const payload = e.data || {};
+                if (payload.requestId != null && payload.requestId !== solveRequestSeq) return;
+                if (payload.error) {
+                    showWorkerError(new Error(payload.error));
+                    return;
+                }
+                applySolveResult(payload.result || payload);
+                workerBusy = false;
+                stopScheduleWorker(false);
+            };
+
+            scheduleWorker.onerror = showWorkerError;
+            scheduleWorker.postMessage({
+                requestId,
+                coursesSections,
+                options: solveOptions
+            });
+            return;
+        }
+    } catch (workerErr) {
+        console.warn('Web Worker unavailable, falling back to main thread:', workerErr);
+        scheduleWorker = null;
+    }
+
+    setTimeout(() => {
+        if (requestId !== solveRequestSeq) return;
+        try {
+            const result = window.ScheduleCore.solveSchedules(coursesSections, solveOptions);
+            applySolveResult(result);
+            workerBusy = false;
+            stopScheduleWorker(false);
+        } catch (syncErr) {
+            showWorkerError(syncErr);
+        }
+    }, 0);
 }
 
 // =================== Formatters ===================
@@ -1187,6 +1255,17 @@ function renderResults() {
             cardBody.appendChild(row);
         });
 
+        const hasUnscheduled = schedule.some(sec => {
+            const code = getCourseCode(sec);
+            return (!sec._parsedSlots || sec._parsedSlots.length === 0) && (!code || !code.startsWith('GP'));
+        });
+        if (hasUnscheduled) {
+            const unschedNote = document.createElement('div');
+            unschedNote.className = 'unscheduled-notice';
+            unschedNote.textContent = 'ملاحظة: يحتوي هذا الجدول على مادة بـ «وقت غير محدد»؛ لا يمكن التحقق من تعارض أوقاتها تلقائياً.';
+            cardBody.appendChild(unschedNote);
+        }
+
         const calPanel = document.createElement('div');
         calPanel.className = 'calendar-panel';
         calPanel.id = `calendar-${globalRank}`;
@@ -1209,8 +1288,9 @@ function renderResults() {
     });
 
     if (totalPages > 1) {
-        const pagination = document.createElement('div');
+        const pagination = document.createElement('nav');
         pagination.className = 'pagination';
+        pagination.setAttribute('aria-label', 'التنقل بين صفحات الجداول');
 
         const prevBtn = document.createElement('button');
         prevBtn.type = 'button';
@@ -1227,6 +1307,7 @@ function renderResults() {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'page-btn' + (p === currentPage ? ' active' : '');
+                if (p === currentPage) btn.setAttribute('aria-current', 'page');
                 btn.textContent = p;
                 btn.addEventListener('click', () => goToPage(p));
                 pagination.appendChild(btn);
@@ -1267,7 +1348,7 @@ function goToPage(page) {
 const SLOT_START = 8 * 60;
 const SLOT_END = 20 * 60;
 const SLOT_SIZE = 30;
-const COLORS = ['#0b7a41', '#1d4ed8', '#7e22ce', '#c2410c', '#0e7490', '#4d7c0f', '#be185d', '#a16207'];
+const COLORS = ['#0b7a41', '#1d4ed8', '#7e22ce', '#c2410c', '#0e7490', '#4d7c0f', '#be185d', '#854d0e'];
 
 function toggleCalendar(btn, schedule, rank) {
     const panel = document.getElementById(`calendar-${rank}`);
@@ -1364,49 +1445,63 @@ function renderCalendar(panel, schedule) {
             const dayIdx = calDays.indexOf(day);
             if (dayIdx === -1) return;
 
-            const dayIsOnline = intervals.every(iv => iv.isOnline);
-            mergeDayIntervals(intervals).forEach(interval => {
-                const exactStart = Math.max(0, (interval.start - calStart) / SLOT_SIZE);
-                const exactEnd = Math.min(slots, (interval.end - calStart) / SLOT_SIZE);
-                if (exactStart >= slots || exactEnd <= 0 || exactEnd <= exactStart) return;
+            const modeBuckets = [
+                { isOnline: false, list: intervals.filter(iv => !iv.isOnline) },
+                { isOnline: true, list: intervals.filter(iv => iv.isOnline) }
+            ];
 
-                const firstSlot = Math.floor(exactStart);
-                const lastSlotExcl = Math.max(firstSlot + 1, Math.ceil(exactEnd));
-                const startRow = firstSlot + 2;
-                const endRow = lastSlotExcl + 2;
-                const topFrac = exactStart - firstSlot;
-                const bottomFrac = lastSlotExcl - exactEnd;
-                const durationMins = interval.end - interval.start;
+            modeBuckets.forEach(({ isOnline: slotIsOnline, list }) => {
+                if (list.length === 0) return;
+                mergeDayIntervals(list).forEach(interval => {
+                    const exactStart = Math.max(0, (interval.start - calStart) / SLOT_SIZE);
+                    const exactEnd = Math.min(slots, (interval.end - calStart) / SLOT_SIZE);
+                    if (exactStart >= slots || exactEnd <= 0 || exactEnd <= exactStart) return;
 
-                const event = document.createElement('div');
-                event.className = 'cal-event'
-                    + (durationMins <= 35 ? ' cal-event-compact' : '')
-                    + (dayIsOnline ? ' cal-event-online' : '');
-                const timeRangeText = `${formatMinutes12(interval.start)} – ${formatMinutes12(interval.end)}`;
-                event.title = `${courseName} (${timeRangeText})${dayIsOnline ? ' — أونلاين' : ''}`;
+                    const firstSlot = Math.floor(exactStart);
+                    const lastSlotExcl = Math.max(firstSlot + 1, Math.ceil(exactEnd));
+                    const startRow = firstSlot + 2;
+                    const endRow = lastSlotExcl + 2;
+                    const topFrac = exactStart - firstSlot;
+                    const bottomFrac = lastSlotExcl - exactEnd;
+                    const durationMins = interval.end - interval.start;
 
-                const titleEl = document.createElement('span');
-                titleEl.className = 'cal-event-title';
-                titleEl.textContent = courseName;
+                    const event = document.createElement('div');
+                    event.className = 'cal-event'
+                        + (durationMins <= 35 ? ' cal-event-compact' : '')
+                        + (slotIsOnline ? ' cal-event-online' : '');
+                    const timeRangeText = `${formatMinutes12(interval.start)} – ${formatMinutes12(interval.end)}`;
+                    event.title = `${courseName} (${timeRangeText})${slotIsOnline ? ' — أونلاين' : ''}`;
 
-                const timeEl = document.createElement('span');
-                timeEl.className = 'cal-event-time';
-                timeEl.textContent = timeRangeText;
+                    const titleEl = document.createElement('span');
+                    titleEl.className = 'cal-event-title';
+                    titleEl.textContent = courseName;
 
-                event.appendChild(titleEl);
-                event.appendChild(timeEl);
-                if (dayIsOnline && durationMins > 35) {
-                    const modeEl = document.createElement('span');
-                    modeEl.className = 'cal-event-mode';
-                    modeEl.textContent = 'أونلاين';
-                    event.appendChild(modeEl);
-                }
-                event.style.background = color;
-                event.style.gridColumn = String(dayIdx + 2);
-                event.style.gridRow = `${startRow} / ${endRow}`;
-                event.style.marginTop = `${Math.round(topFrac * 30) + 2}px`;
-                event.style.marginBottom = `${Math.round(bottomFrac * 30) + 2}px`;
-                grid.appendChild(event);
+                    const timeEl = document.createElement('span');
+                    timeEl.className = 'cal-event-time';
+                    timeEl.textContent = timeRangeText;
+
+                    event.appendChild(titleEl);
+                    event.appendChild(timeEl);
+                    if (slotIsOnline && durationMins > 35) {
+                        const modeEl = document.createElement('span');
+                        modeEl.className = 'cal-event-mode';
+                        modeEl.textContent = 'أونلاين';
+                        event.appendChild(modeEl);
+                    }
+                    const spannedPx = (lastSlotExcl - firstSlot) * 30;
+                    let mTop = Math.round(topFrac * 30) + 2;
+                    let mBottom = Math.round(bottomFrac * 30) + 2;
+                    if (spannedPx - mTop - mBottom < 18) {
+                        mTop = Math.max(1, Math.min(mTop, Math.floor((spannedPx - 18) / 2)));
+                        mBottom = Math.max(1, Math.min(mBottom, spannedPx - 18 - mTop));
+                    }
+                    event.style.background = color;
+                    event.style.gridColumn = String(dayIdx + 2);
+                    event.style.gridRow = `${startRow} / ${endRow}`;
+                    event.style.marginTop = `${mTop}px`;
+                    event.style.marginBottom = `${mBottom}px`;
+                    grid.appendChild(event);
+                });
             });
         });
     });
@@ -1422,11 +1517,11 @@ function renderCalendar(panel, schedule) {
 // =================== Export Schedule ===================
 async function exportSchedule(cardElement, rank, btnElement) {
     if (typeof html2canvas === 'undefined') {
-        showToast('جاري تحميل مكتبة التصدير، يرجى المحاولة بعد قليل...');
+        showToast('تعذّر تحميل مكتبة التصدير — يرجى التحقق من اتصال الإنترنت وإعادة تحميل الصفحة.', 4000);
         return;
     }
 
-    const isMobile = window.innerWidth <= 768;
+    const isMobile = window.innerWidth <= 760;
 
     try {
         btnElement.textContent = 'جاري التصدير...';
@@ -1548,13 +1643,11 @@ document.addEventListener('DOMContentLoaded', () => {
     checkDropdowns(Boolean(currentServer === 'center' && currentDegree));
 
     subCollegeSelect.addEventListener('change', () => {
-        stopScheduleWorker(true);
-        resultsStale = true;
-        currentSubCollege = subCollegeSelect.value;
-        saveSelectionsToStorage();
-        if (currentServer === 'center' && currentDegree &&
-            serverSelect.value === 'center' && degreeSelect.value === currentDegree) {
-            loadCSV(false);
+        if (currentServer === 'center' && serverSelect.value === 'center') {
+            currentSubCollege = subCollegeSelect.value;
+            saveSelectionsToStorage();
+            updateStats();
+            renderCourseList(document.getElementById('searchInput').value.trim());
         }
     });
 
@@ -1587,7 +1680,7 @@ document.addEventListener('DOMContentLoaded', () => {
             resetResultsToEmpty();
         }
         loadCSV(true);
-        fetchLastUpdate();
+        fetchLastUpdate(true);
     });
 
     function handlePrefsChange(sortOnly) {
