@@ -37,10 +37,20 @@ initMetadataPath(path.join(DATA_DIR, 'metadata.json'));
 loadMetadataSync();
 
 const trustProxyEnv = (process.env.TRUST_PROXY || '').trim().toLowerCase();
+const isManagedProxyEnv = Boolean(
+    process.env.RAILWAY_ENVIRONMENT ||
+    process.env.RAILWAY_PROJECT_ID ||
+    process.env.RENDER ||
+    process.env.FLY_APP_NAME ||
+    process.env.K_SERVICE ||
+    process.env.COOLIFY_URL
+);
 if (trustProxyEnv === 'true') {
     app.set('trust proxy', 1);
 } else if (/^\d+$/.test(trustProxyEnv) && Number.parseInt(trustProxyEnv, 10) > 0) {
     app.set('trust proxy', Number.parseInt(trustProxyEnv, 10));
+} else if (trustProxyEnv === '' && isManagedProxyEnv) {
+    app.set('trust proxy', 1);
 }
 
 const enableHstsUpgrade = process.env.ENABLE_HSTS_UPGRADE === 'true';
