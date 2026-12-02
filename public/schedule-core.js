@@ -323,19 +323,42 @@
         return { days, breaks, earliest, latest, avgStart, total };
     }
 
+    function getSectionId(section) {
+        if (!section || typeof section !== 'object') return '';
+        const code = getCourseCode(section);
+        const secNo = String(section['ش.'] || '').trim();
+        const times = String(section['الاوقات'] || '').replace(/\s+/g, ' ').trim();
+        return `${code}|${secNo}|${times}`;
+    }
+
     function filterCourseSections(sections, options) {
         const opts = options || {};
         const openOnly = Boolean(opts.openOnly);
         const excludedSet = new Set(Array.isArray(opts.excludedDays) ? opts.excludedDays : []);
+        const minStart = Number.isFinite(opts.minStartMinutes) ? opts.minStartMinutes : null;
+        const maxEnd = Number.isFinite(opts.maxEndMinutes) ? opts.maxEndMinutes : null;
+        const pinnedId = typeof opts.pinnedSectionId === 'string' && opts.pinnedSectionId ? opts.pinnedSectionId : '';
+        const excludedIds = opts.excludedSectionIds instanceof Set
+            ? opts.excludedSectionIds
+            : new Set(Array.isArray(opts.excludedSectionIds) ? opts.excludedSectionIds : []);
 
         return sections.filter(sec => {
             if (String(sec?.['الحالة'] || '').trim() === 'ملغاة') return false;
             if (openOnly && isClosedSection(sec)) return false;
-            if (excludedSet.size > 0 && !isOnlineSection(sec)) {
+
+            if (pinnedId || excludedIds.size > 0) {
+                const secId = getSectionId(sec);
+                if (pinnedId && secId !== pinnedId) return false;
+                if (excludedIds.size > 0 && excludedIds.has(secId)) return false;
+            }
+
+            if ((excludedSet.size > 0 || minStart !== null || maxEnd !== null) && !isOnlineSection(sec)) {
                 const slots = sec._parsedSlots || [];
                 for (const slot of slots) {
                     if (isSlotOnline(sec, slot)) continue;
-                    if ((slot.days || []).some(d => excludedSet.has(d))) return false;
+                    if (excludedSet.size > 0 && (slot.days || []).some(d => excludedSet.has(d))) return false;
+                    if (minStart !== null && slot.start < minStart) return false;
+                    if (maxEnd !== null && slot.end > maxEnd) return false;
                 }
             }
             return true;
@@ -370,7 +393,13 @@
             const prepared = (secs || []).map(sec => (
                 Array.isArray(sec._parsedSlots) ? sec : parseSectionSlots(sec)
             ));
-            const kept = filterCourseSections(prepared, opts);
+            const courseKey = prepared[0]?._courseKey || (prepared[0] ? getCourseKey(prepared[0]) : '');
+            const courseOpts = {
+                ...opts,
+                pinnedSectionId: courseKey && opts.pinnedSections ? opts.pinnedSections[courseKey] : '',
+                excludedSectionIds: courseKey && opts.excludedSections ? opts.excludedSections[courseKey] : null
+            };
+            const kept = filterCourseSections(prepared, courseOpts);
             if (kept.length === 0) {
                 filteredOutCourses.push(prepared[0]?._courseName || prepared[0]?.['اسم المادة'] || 'مادة');
             }
@@ -672,6 +701,7 @@
         getCourseCode,
         getDept,
         getCourseKey,
+        getSectionId,
         buildCourseCatalog,
         getSectionMode,
         isBlendedSection,

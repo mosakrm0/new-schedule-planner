@@ -14,7 +14,8 @@ const {
     filterCourseSections,
     solveSchedules,
     cleanCourseName,
-    buildCourseCatalog
+    buildCourseCatalog,
+    getSectionId
 } = require('../public/schedule-core');
 
 function makeSection(courseName, secNo, times, status = 'متاحة', room = 'قاعة 1') {
@@ -364,4 +365,47 @@ test('parseSlotPairMinutes and parseSectionSlots reject out-of-range and inverte
     });
     assert.equal(malformed._parsedSlots.length, 1);
     assert.deepEqual(malformed._parsedSlots[0].days, ['ث']);
+});
+
+
+test('getSectionId returns stable identifier for a section', () => {
+    const s = makeSection('CS101', '2', 'ح ث 09:30 10:30');
+    assert.equal(getSectionId(s), 'CS101|2|ح ث 09:30 10:30');
+});
+
+test('filterCourseSections enforces minStartMinutes and maxEndMinutes on on-site slots only', () => {
+    const early = makeSection('CS101', '1', 'ح 08:00 09:00');
+    const mid = makeSection('CS101', '2', 'ح 10:00 11:00');
+    const late = makeSection('CS101', '3', 'ح 16:00 17:30');
+    const onlineEarly = makeSection('CS101', '4', 'ن 08:00 09:00', 'متاحة', 'online');
+
+    const filtered = filterCourseSections([early, mid, late, onlineEarly], {
+        minStartMinutes: 9 * 60,
+        maxEndMinutes: 15 * 60
+    });
+    assert.deepEqual(filtered.map(s => s['ش.']), ['2', '4']);
+});
+
+test('solveSchedules respects pinnedSections and excludedSections per course', () => {
+    const a1 = makeSection('A', '1', 'ح 08:00 09:00');
+    a1._courseKey = 'A::CS';
+    const a2 = makeSection('A', '2', 'ح 10:00 11:00');
+    a2._courseKey = 'A::CS';
+    const b1 = makeSection('B', '1', 'ح 08:00 09:00');
+    b1._courseKey = 'B::CS';
+    const b2 = makeSection('B', '2', 'ح 12:00 13:00');
+    b2._courseKey = 'B::CS';
+
+    const pinnedRes = solveSchedules([[a1, a2], [b1, b2]], {
+        pinnedSections: { 'A::CS': getSectionId(a1) }
+    });
+    assert.equal(pinnedRes.totalFound, 1);
+    assert.equal(pinnedRes.validSchedules[0][0]['ش.'], '1');
+    assert.equal(pinnedRes.validSchedules[0][1]['ش.'], '2');
+
+    const excludedAllRes = solveSchedules([[a1, a2]], {
+        excludedSections: { 'A::CS': [getSectionId(a1), getSectionId(a2)] }
+    });
+    assert.equal(excludedAllRes.totalFound, 0);
+    assert.equal(excludedAllRes.conflictReason, 'filtered_out');
 });

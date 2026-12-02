@@ -1973,3 +1973,269 @@ select:focus-visible,
         transition: none;
     }
 }
+
+
+/* =================== New UX Enhancements (Win95 Theme) =================== */
+.btn-share {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.85rem;
+    padding: 6px 12px;
+}
+
+.selected-tag-sections {
+    background: var(--win-bg, #d4d0c8);
+    border: 1px solid #808080;
+    box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #404040;
+    color: #111;
+    font-size: 0.72rem;
+    padding: 1px 6px;
+    margin-inline-start: 4px;
+    cursor: pointer;
+    font-family: inherit;
+}
+
+.selected-tag-sections:hover {
+    background: #e4e0d8;
+}
+
+.selected-tag-sections.has-rules {
+    background: #0b7a41;
+    color: #fff;
+    border-color: #064e29;
+    box-shadow: none;
+}
+
+.bookmarks-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    background: #fffcec;
+    border: 2px solid #808080;
+    box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #404040;
+}
+
+.bookmarks-bar-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.9rem;
+    color: #1f2937;
+}
+
+.bookmarks-star {
+    color: #b45309;
+    font-size: 1.05rem;
+}
+
+.bookmarks-bar-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.btn-bookmark {
+    background: var(--win-bg, #d4d0c8);
+    border: 2px solid;
+    border-color: #fff #808080 #808080 #fff;
+    padding: 4px 10px;
+    font-size: 0.8rem;
+    font-family: inherit;
+    cursor: pointer;
+    color: #111;
+}
+
+.btn-bookmark.bookmarked {
+    background: #fef3c7;
+    border-color: #d97706 #92400e #92400e #d97706;
+    color: #92400e;
+    font-weight: 700;
+}
+
+/* Win95 Modal */
+.win-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.win-modal {
+    width: 100%;
+    max-width: 640px;
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    background: #d4d0c8;
+    border: 2px solid;
+    border-color: #fff #404040 #404040 #fff;
+    box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.35);
+}
+
+.win-modal-wide {
+    max-width: 980px;
+}
+
+.win-modal-body {
+    padding: 12px;
+    overflow-y: auto;
+    background: #fffcec;
+    border-top: 1px solid #808080;
+    border-bottom: 1px solid #808080;
+}
+
+.win-modal-footer {
+    padding: 10px 12px;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    background: #d4d0c8;
+}
+
+.sec-modal-hint {
+    margin: 0 0 10px;
+    font-size: 0.85rem;
+    color: #374151;
+}
+
+.sec-modal-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sec-modal-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    background: #fff;
+    border: 1px solid #9ca3af;
+}
+
+.sec-modal-row.is-pinned {
+    border-color: #0b7a41;
+    background: #ecfdf5;
+}
+
+.sec-modal-row.is-excluded {
+    opacity: 0.65;
+    background: #fef2f2;
+    border-color: #dc2626;
+}
+
+.sec-modal-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+}
+
+.sec-modal-times {
+    margin-bottom: 4px;
+}
+
+.sec-modal-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 0.78rem;
+    color: #4b5563;
+}
+
+.sec-modal-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.sec-rule-btn {
+    padding: 4px 8px;
+    font-size: 0.78rem;
+}
+
+.sec-rule-btn.active-pin {
+    background: #0b7a41;
+    color: #fff;
+}
+
+.sec-rule-btn.active-exc {
+    background: #b91c1c;
+    color: #fff;
+}
+
+.sec-rule-btn.active-def {
+    font-weight: 700;
+}
+
+.compare-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+}
+
+.compare-col {
+    background: #fff;
+    border: 1px solid #9ca3af;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.compare-col-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #e5e7eb;
+    padding-bottom: 6px;
+}
+
+.compare-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.compare-secs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.compare-sec-item {
+    font-size: 0.8rem;
+    padding: 5px 6px;
+    background: #f9fafb;
+    border: 1px solid #e5e7eb;
+}
+
+.compare-sec-name {
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+
+.compare-sec-meta {
+    color: #4b5563;
+    font-size: 0.75rem;
+}
+
+@media (max-width: 640px) {
+    .sec-modal-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .sec-modal-actions {
+        justify-content: flex-end;
+    }
+}

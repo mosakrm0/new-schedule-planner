@@ -8,7 +8,7 @@
     <meta name="description" content="بوابة تنظيم الجداول الجامعية لطلاب جامعة البلقاء التطبيقية">
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230b7a41'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' font-family='Arial' font-weight='bold' fill='%23fff'%3EB%3C/text%3E%3C/svg%3E">
     <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
-    <link rel="stylesheet" href="styles.css?v=7">
+    <link rel="stylesheet" href="styles.css?v=8">
 </head>
 
 <body>
@@ -189,6 +189,16 @@
                                 </svg>
                                 تصفير الاختيارات
                             </button>
+                            <button type="button" class="win-btn btn-share" id="btnShareLink" title="نسخ رابط الجدول والمواد المختارة">
+                                <svg class="btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="18" cy="5" r="3" />
+                                    <circle cx="6" cy="12" r="3" />
+                                    <circle cx="18" cy="19" r="3" />
+                                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+                                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+                                </svg>
+                                نسخ الرابط
+                            </button>
                         </div>
                     </div>
 
@@ -209,6 +219,38 @@
                             <label class="pref-checkbox" for="openOnlyToggle">
                                 <input type="checkbox" id="openOnlyToggle" checked>
                                 <span>الشعب المتاحة فقط (استبعاد المغلقة)</span>
+                            </label>
+
+                            <label class="pref-field" for="minStartSelect">
+                                <span>لا محاضرات قبل:</span>
+                                <select id="minStartSelect" class="win-select win-select-sm">
+                                    <option value="">الكل</option>
+                                    <option value="480">8:00 ص</option>
+                                    <option value="540">9:00 ص</option>
+                                    <option value="600">10:00 ص</option>
+                                    <option value="660">11:00 ص</option>
+                                    <option value="720">12:00 م</option>
+                                    <option value="780">1:00 م</option>
+                                    <option value="840">2:00 م</option>
+                                    <option value="900">3:00 م</option>
+                                    <option value="960">4:00 م</option>
+                                </select>
+                            </label>
+
+                            <label class="pref-field" for="maxEndSelect">
+                                <span>لا محاضرات بعد:</span>
+                                <select id="maxEndSelect" class="win-select win-select-sm">
+                                    <option value="">الكل</option>
+                                    <option value="720">12:00 م</option>
+                                    <option value="780">1:00 م</option>
+                                    <option value="840">2:00 م</option>
+                                    <option value="900">3:00 م</option>
+                                    <option value="960">4:00 م</option>
+                                    <option value="1020">5:00 م</option>
+                                    <option value="1080">6:00 م</option>
+                                    <option value="1140">7:00 م</option>
+                                    <option value="1200">8:00 م</option>
+                                </select>
                             </label>
 
                             <div class="pref-days">
@@ -262,6 +304,7 @@
                                     <span class="selected-panel-empty">لم يتم اختيار مواد بعد</span>
                                 </div>
                             </div>
+                            <div class="bookmarks-bar" id="bookmarksBar" style="display: none;"></div>
                             <div class="results-area" id="resultsArea" aria-live="polite">
                                 <div class="empty-state" id="emptyState">
                                     <div class="empty-icon">
@@ -300,10 +343,11 @@
         </div>
     </div>
 
+    <div id="winModalRoot" style="display: none;"></div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" integrity="sha512-dfX5uYVXzyU8+KHqj8bjo7UkOdg18PaOtpa48djpNbZHwExddghZ+ZmzWT06R5v6NSk3ZUfsH6FNEDepLx9hPQ==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha512-BNaRQnYJYiPSqHHDb58B0yaPfCu+Wgds8Gp/gU33kqBtgNS4tSPHuGibyoeqMV/TJlSKda6FXzoEyYGjTe+vXA==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
-    <script src="schedule-core.js?v=7" defer></script>
-    <script src="app.js?v=7" defer></script>
+    <script src="schedule-core.js?v=8" defer></script>
+    <script type="module" src="js/main.js?v=8"></script>
 </body>
 
 </html>
