@@ -14,6 +14,7 @@ const {
     normalizeAr,
     cleanCourseName,
     getCourseName,
+    getSectionId,
     buildCourseCatalog,
     isClosedSection,
     parseSectionSlots,
@@ -126,9 +127,12 @@ function courseMatchesSubCollege(courseKey) {
 }
 
 function stopScheduleWorker(terminate = false) {
-    if ((terminate || state.workerBusy) && state.scheduleWorker) {
-        state.scheduleWorker.terminate();
-        state.scheduleWorker = null;
+    if (terminate || state.workerBusy) {
+        state.solveRequestSeq++;
+        if (state.scheduleWorker) {
+            state.scheduleWorker.terminate();
+            state.scheduleWorker = null;
+        }
     }
     state.workerBusy = false;
     const btnGenerate = document.getElementById('btnGenerate');
@@ -341,7 +345,15 @@ function updateDegreeAvailability() {
 
 async function fetchLastUpdate(skipAutoReload = false) {
     try {
-        const res = await fetch('/last-update', { cache: 'no-store' });
+        let res;
+        try {
+            res = await fetch('/last-update', { cache: 'no-store' });
+        } catch (_) {
+            res = null;
+        }
+        if (!res || !res.ok) {
+            res = await fetch('data/metadata.json', { cache: 'no-store' });
+        }
         if (!res.ok) return;
         const data = await res.json();
         if (data?.files && typeof data.files === 'object') {
@@ -738,9 +750,6 @@ function generateSchedules() {
             <div class="loading-ai-text">محرك الجدولة يبحث عن أفضل التوافيق بدون تعارض</div>
         </div>`;
 
-    const norm = v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim());
-    const getSectionKey = s => [norm(s['اسم المادة']), norm(s['ش.']), norm(s['رقم المادة']), norm(s['الاوقات'])].join('|');
-
     const coursesSections = [];
     let errorCourseName = '';
 
@@ -754,7 +763,7 @@ function generateSchedules() {
         const sections = [];
         const seenSec = new Set();
         allSecs.forEach(s => {
-            const k = getSectionKey(s);
+            const k = getSectionId(s);
             if (!seenSec.has(k)) {
                 seenSec.add(k);
                 s._courseName = meta?.name || getCourseName(s);

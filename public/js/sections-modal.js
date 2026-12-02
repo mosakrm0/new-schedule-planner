@@ -3,7 +3,13 @@ import { esc, formatTimeSlotsHTML, formatLecturers, formatRooms } from './utils.
 
 const { getSectionId, getSectionMode, isClosedSection } = window.ScheduleCore;
 
+let activeKeyDownHandler = null;
+
 export function closeWinModal() {
+    if (activeKeyDownHandler) {
+        document.removeEventListener('keydown', activeKeyDownHandler);
+        activeKeyDownHandler = null;
+    }
     const root = document.getElementById('winModalRoot');
     if (!root) return;
     root.innerHTML = '';
@@ -126,13 +132,16 @@ export function openSectionsModal(courseKey, onRulesChanged) {
         });
     };
 
-    const onKeyDown = e => {
+    if (activeKeyDownHandler) {
+        document.removeEventListener('keydown', activeKeyDownHandler);
+        activeKeyDownHandler = null;
+    }
+    activeKeyDownHandler = e => {
         if (e.key === 'Escape') {
             closeWinModal();
-            document.removeEventListener('keydown', onKeyDown);
         }
     };
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', activeKeyDownHandler);
 
     renderModalBody();
 }

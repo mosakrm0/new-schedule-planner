@@ -443,7 +443,7 @@
 
         function backtrack(idx, current) {
             if (stoppedEarly) return;
-            if (totalFound >= maxEvaluations || ((++nodesVisited & 1023) === 0 && (Date.now() - startTime) >= timeLimitMs)) {
+            if (++nodesVisited > maxEvaluations || ((nodesVisited & 1023) === 0 && (Date.now() - startTime) >= timeLimitMs)) {
                 stoppedEarly = true;
                 return;
             }

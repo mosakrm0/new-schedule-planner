@@ -1759,9 +1759,15 @@ select:focus-visible,
     }
 
     .btn-generate,
-    .btn-clear {
+    .btn-clear,
+    .btn-share {
         min-height: 40px;
         width: 100%;
+    }
+
+    .planner-actions .btn-share {
+        grid-column: 1 / -1;
+        justify-content: center;
     }
 
     .prefs-controls {

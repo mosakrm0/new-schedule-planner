@@ -409,3 +409,16 @@ test('solveSchedules respects pinnedSections and excludedSections per course', (
     assert.equal(excludedAllRes.totalFound, 0);
     assert.equal(excludedAllRes.conflictReason, 'filtered_out');
 });
+
+test('solveSchedules stops early on unsolvable multi-course input when maxEvaluations is small', () => {
+    const courseA = Array.from({ length: 4 }, (_, i) => makeSection('A', String(i + 1), 'ح 08:00 09:00'));
+    const courseB = Array.from({ length: 4 }, (_, i) => makeSection('B', String(i + 1), 'ح 08:00 09:00'));
+    const courseC = Array.from({ length: 4 }, (_, i) => makeSection('C', String(i + 1), 'ح 08:00 09:00'));
+
+    const res = solveSchedules([courseA, courseB, courseC], {
+        maxEvaluations: 5,
+        timeLimitMs: 5000
+    });
+    assert.equal(res.totalFound, 0);
+    assert.equal(res.stoppedEarly, true);
+});

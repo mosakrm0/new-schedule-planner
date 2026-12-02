@@ -8,7 +8,7 @@ A web application for **Balqa Applied University (BAU)** students to build confl
 ---
 
 ## Technology Stack
-- **Backend:** Node.js + Express 5 (`helmet`, `compression`, `dotenv`, `json5`)
+- **Backend:** Node.js + Express 5 (`helmet`, `express-rate-limit`, `compression`, `dotenv`, `json5`)
 - **Frontend:** Vanilla HTML/CSS/JS + Web Workers + `PapaParse` + `html2canvas`
 - **Data Source:** Balqa Applied University RMI endpoints (12 campuses/colleges × 2 degree levels)
 - **Storage:** CSV datasets in `public/data/*.csv` + `public/data/metadata.json`
@@ -18,15 +18,18 @@ A web application for **Balqa Applied University (BAU)** students to build confl
 
 ## Project Structure
 ```text
-├── server.js                 # Express static server, CSP/security headers, & RMI scraper
+├── server.js                 # Express static server, CSP/security headers, & API routes
 ├── lib/
+│   ├── config.js             # Env allowlist, server endpoints, degrees, & scraper constants
+│   ├── metadata.js           # Atomic metadata.json read/write & in-memory cache
+│   ├── scraper.js            # RMI scraper, concurrency queue, & freshness scheduler
 │   └── scraper-utils.js      # Safe JSON/JSON5 parsing, HTML cleanup, row merging, & scrape guards
 ├── public/
 │   ├── index.html            # RTL Arabic UI with vintage Windows 95 chrome
 │   ├── styles.css            # Windows 95 beveled theme preserving BAU green & cream palette
 │   ├── schedule-core.js      # Shared slot parser, conflict detector, scorer, & Top-K solver
 │   ├── worker.js             # Web Worker entrypoint delegating to schedule-core.js
-│   ├── app.js                # UI state, CSV loading, preferences, calendar view, & PNG export
+│   ├── js/                   # Modular UI: main.js, state.js, utils.js, results.js, calendar.js, bookmarks.js, sections-modal.js, export.js
 │   ├── data/                 # Scraped <server>_<degree>.csv files & metadata.json
 │   └── images/               # University logo and background texture
 ├── tests/

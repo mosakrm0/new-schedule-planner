@@ -131,6 +131,35 @@ export function saveSelectionsToStorage() {
     } catch (_) { }
 }
 
+function clampMinutes(val) {
+    return Number.isFinite(val) && val >= 0 && val <= 1440 ? val : null;
+}
+
+function sanitizePinnedSections(obj) {
+    const out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    for (const key of Object.keys(obj)) {
+        const val = obj[key];
+        if (typeof val === 'string' && val.length > 0) {
+            out[key] = val;
+        }
+    }
+    return out;
+}
+
+function sanitizeExcludedSections(obj) {
+    const out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    for (const key of Object.keys(obj)) {
+        const val = obj[key];
+        if (Array.isArray(val)) {
+            const cleaned = [...new Set(val.filter(item => typeof item === 'string' && item.length > 0))];
+            if (cleaned.length > 0) out[key] = cleaned;
+        }
+    }
+    return out;
+}
+
 export function parseStateFromHash() {
     const hash = window.location.hash || '';
     if (!hash.startsWith('#') || hash.length <= 1) return false;
@@ -160,22 +189,22 @@ export function parseStateFromHash() {
     }
     if (params.has('min')) {
         const minVal = Number.parseInt(params.get('min'), 10);
-        state.userPrefs.minStartMinutes = Number.isFinite(minVal) ? minVal : null;
+        state.userPrefs.minStartMinutes = clampMinutes(minVal);
     }
     if (params.has('max')) {
         const maxVal = Number.parseInt(params.get('max'), 10);
-        state.userPrefs.maxEndMinutes = Number.isFinite(maxVal) ? maxVal : null;
+        state.userPrefs.maxEndMinutes = clampMinutes(maxVal);
     }
     if (params.has('pin')) {
         try {
             const p = JSON.parse(params.get('pin'));
-            if (p && typeof p === 'object' && !Array.isArray(p)) state.pinnedSections = p;
+            if (p && typeof p === 'object' && !Array.isArray(p)) state.pinnedSections = sanitizePinnedSections(p);
         } catch (_) { }
     }
     if (params.has('exc')) {
         try {
             const e = JSON.parse(params.get('exc'));
-            if (e && typeof e === 'object' && !Array.isArray(e)) state.excludedSections = e;
+            if (e && typeof e === 'object' && !Array.isArray(e)) state.excludedSections = sanitizeExcludedSections(e);
         } catch (_) { }
     }
     return true;
@@ -266,10 +295,10 @@ export function restoreSelectionsFromStorage() {
                     state.userPrefs.excludedDays = [...new Set(parsed.excludedDays.filter(d => VALID_DAYS.has(d)))];
                 }
                 if (Number.isFinite(parsed.minStartMinutes)) {
-                    state.userPrefs.minStartMinutes = parsed.minStartMinutes;
+                    state.userPrefs.minStartMinutes = clampMinutes(parsed.minStartMinutes);
                 }
                 if (Number.isFinite(parsed.maxEndMinutes)) {
-                    state.userPrefs.maxEndMinutes = parsed.maxEndMinutes;
+                    state.userPrefs.maxEndMinutes = clampMinutes(parsed.maxEndMinutes);
                 }
             }
         }
@@ -282,8 +311,8 @@ export function restoreSelectionsFromStorage() {
         if (rawRules) {
             const parsed = JSON.parse(rawRules);
             if (parsed && typeof parsed === 'object') {
-                if (parsed.pinned && typeof parsed.pinned === 'object') state.pinnedSections = parsed.pinned;
-                if (parsed.excluded && typeof parsed.excluded === 'object') state.excludedSections = parsed.excluded;
+                if (parsed.pinned && typeof parsed.pinned === 'object') state.pinnedSections = sanitizePinnedSections(parsed.pinned);
+                if (parsed.excluded && typeof parsed.excluded === 'object') state.excludedSections = sanitizeExcludedSections(parsed.excluded);
             }
         }
     } catch (_) {
