@@ -1387,6 +1387,22 @@ select:focus-visible,
     border: 1px dashed var(--win-shadow);
 }
 
+.time-unparsed {
+    background: #fff8db;
+    border-color: #9a6700;
+    color: #7c5200;
+}
+
+.time-unparsed-badge {
+    display: inline-block;
+    margin-inline-start: 4px;
+    padding: 0 4px;
+    font-size: 10px;
+    font-weight: 700;
+    background: #9a6700;
+    color: #fff;
+}
+
 .unscheduled-notice {
     margin-top: 8px;
     padding: 6px 10px;

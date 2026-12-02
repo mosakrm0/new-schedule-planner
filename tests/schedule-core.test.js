@@ -422,3 +422,21 @@ test('solveSchedules stops early on unsolvable multi-course input when maxEvalua
     assert.equal(res.totalFound, 0);
     assert.equal(res.stoppedEarly, true);
 });
+
+test('parseSlotPairMinutes handles 00:xx start times without adding 12h to end hour', () => {
+    assert.deepEqual(parseSlotPairMinutes('00:30', '01:30', 'onsite'), { start: 30, end: 90 });
+    assert.deepEqual(parseSlotPairMinutes('00:30', '00:15', 'onsite'), { start: 0, end: 0 });
+});
+
+test('buildCourseCatalog disambiguates getSectionId for colliding code/section/times with different rooms or lecturers', () => {
+    const rawSections = [
+        { 'القسم': 'الحاسوب', 'رقم المادة': 'CS201', 'اسم المادة': 'تراكيب البيانات', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ث 09:00 10:00', 'القاعات': '101', 'المحاضرين': 'د. أحمد', 'الحالة': 'متاحة', 'ملاحظات': '' },
+        { 'القسم': 'الحاسوب', 'رقم المادة': 'CS201', 'اسم المادة': 'تراكيب البيانات', 'س.': '3', 'ش.': '1', 'الاوقات': 'ح ث 09:00 10:00', 'القاعات': '102', 'المحاضرين': 'د. سارة', 'الحالة': 'متاحة', 'ملاحظات': '' },
+        { 'القسم': 'الحاسوب', 'رقم المادة': 'CS201', 'اسم المادة': 'تراكيب البيانات', 'س.': '3', 'ش.': '2', 'الاوقات': 'ح ث 11:00 12:00', 'القاعات': '103', 'المحاضرين': 'د. خالد', 'الحالة': 'متاحة', 'ملاحظات': '' }
+    ];
+    const catalog = buildCourseCatalog(rawSections);
+    const secs = catalog.coursesByKey['CS201::الحاسوب'];
+    assert.equal(secs.length, 3);
+    assert.notEqual(getSectionId(secs[0]), getSectionId(secs[1]));
+    assert.equal(getSectionId(secs[2]), 'CS201|2|ح ث 11:00 12:00');
+});

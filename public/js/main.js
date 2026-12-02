@@ -812,7 +812,7 @@ function generateSchedules() {
 
     try {
         if (!state.scheduleWorker && typeof Worker !== 'undefined') {
-            state.scheduleWorker = new Worker('./worker.js?v=8');
+            state.scheduleWorker = new Worker('./worker.js?v=9');
         }
         if (state.scheduleWorker) {
             state.scheduleWorker.onmessage = function (e) {

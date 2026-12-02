@@ -140,7 +140,7 @@
         else sh = h1;
 
         let eh;
-        if (h2 >= 13 || h2 === 0) eh = h2;
+        if (h2 >= 13 || h2 === 0 || (h1 === 0 && h2 >= 1 && h2 <= 7)) eh = h2;
         else if (h2 >= 1 && h2 <= 7) eh = h2 + 12;
         else eh = h2;
 
@@ -325,6 +325,7 @@
 
     function getSectionId(section) {
         if (!section || typeof section !== 'object') return '';
+        if (typeof section._sectionId === 'string' && section._sectionId) return section._sectionId;
         const code = getCourseCode(section);
         const secNo = String(section['ش.'] || '').trim();
         const times = String(section['الاوقات'] || '').replace(/\s+/g, ' ').trim();
@@ -642,6 +643,23 @@
                 sec._courseKey = canonicalKey;
                 sec._courseName = canonical.name;
             });
+
+            const byBaseId = new Map();
+            canonical.sections.forEach(sec => {
+                delete sec._sectionId;
+                const baseId = getSectionId(sec);
+                if (!byBaseId.has(baseId)) byBaseId.set(baseId, []);
+                byBaseId.get(baseId).push(sec);
+            });
+            for (const [baseId, list] of byBaseId.entries()) {
+                if (list.length <= 1) continue;
+                const variants = list.map(sec => `${normalizeAr(sec['القاعات'])}|${normalizeAr(sec['المحاضرين'])}`);
+                if (new Set(variants).size > 1) {
+                    list.forEach((sec, idx) => {
+                        sec._sectionId = `${baseId}|${variants[idx]}`;
+                    });
+                }
+            }
 
             coursesByKey[canonicalKey] = canonical.sections;
             courseMetaByKey[canonicalKey] = {

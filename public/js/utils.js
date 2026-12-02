@@ -78,7 +78,9 @@ export function formatTimeSlotsHTML(section) {
         return '<span class="time-empty">—</span>';
     }
     return rawSlots.map(slot => {
-        if (slot.raw) return `<span class="time-slot"><span class="time-range">${esc(slot.raw)}</span></span>`;
+        if (slot.raw) {
+            return `<span class="time-slot time-unparsed" title="صيغة وقت غير قابلة للتحليل — لا يُحتسب في فحص التعارضات"><span class="time-range">${esc(slot.raw)}</span><span class="time-unparsed-badge">غير محلل</span></span>`;
+        }
         const sortedDays = [...slot.days].sort((a, b) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b));
         const dayLabels = sortedDays.map(d => `<span class="time-day">${esc(DAY_FULL[d] || d)}</span>`).join('');
         return `<span class="time-slot">${dayLabels}<span class="time-range">${esc(slot.start)}–${esc(slot.end)}</span></span>`;

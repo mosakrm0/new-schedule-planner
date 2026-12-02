@@ -4,6 +4,62 @@ import { esc, formatTimeSlotsHTML, formatLecturers, formatRooms } from './utils.
 const { getSectionId, getSectionMode, isClosedSection } = window.ScheduleCore;
 
 let activeKeyDownHandler = null;
+let previousFocusedElement = null;
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(container) {
+    if (!container) return [];
+    return [...container.querySelectorAll(FOCUSABLE_SELECTOR)]
+        .filter(el => el.getClientRects().length > 0);
+}
+
+export function activateWinModal(root, { focusFirst = false } = {}) {
+    if (!root) return;
+    if (!previousFocusedElement && document.activeElement instanceof HTMLElement && !root.contains(document.activeElement)) {
+        previousFocusedElement = document.activeElement;
+    }
+
+    if (activeKeyDownHandler) {
+        document.removeEventListener('keydown', activeKeyDownHandler);
+        activeKeyDownHandler = null;
+    }
+
+    activeKeyDownHandler = e => {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            closeWinModal();
+            return;
+        }
+        if (e.key === 'Tab') {
+            const modal = root.querySelector('.win-modal');
+            if (!modal) return;
+            const focusables = getFocusableElements(modal);
+            if (focusables.length === 0) {
+                e.preventDefault();
+                modal.focus();
+                return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey) {
+                if (document.activeElement === first || !modal.contains(document.activeElement)) {
+                    e.preventDefault();
+                    last.focus();
+                }
+            } else if (document.activeElement === last || !modal.contains(document.activeElement)) {
+                e.preventDefault();
+                first.focus();
+            }
+        }
+    };
+    document.addEventListener('keydown', activeKeyDownHandler);
+
+    const modal = root.querySelector('.win-modal');
+    if (modal && (focusFirst || !root.contains(document.activeElement))) {
+        const focusables = getFocusableElements(modal);
+        (focusables[0] || modal).focus();
+    }
+}
 
 export function closeWinModal() {
     if (activeKeyDownHandler) {
@@ -11,9 +67,15 @@ export function closeWinModal() {
         activeKeyDownHandler = null;
     }
     const root = document.getElementById('winModalRoot');
-    if (!root) return;
-    root.innerHTML = '';
-    root.style.display = 'none';
+    if (root) {
+        root.innerHTML = '';
+        root.style.display = 'none';
+    }
+    const toRestore = previousFocusedElement;
+    previousFocusedElement = null;
+    if (toRestore && toRestore.isConnected && typeof toRestore.focus === 'function') {
+        toRestore.focus();
+    }
 }
 
 export function openSectionsModal(courseKey, onRulesChanged) {
@@ -23,7 +85,9 @@ export function openSectionsModal(courseKey, onRulesChanged) {
     const sections = state.coursesByKey[courseKey] || [];
     if (!meta || sections.length === 0) return;
 
-    const renderModalBody = () => {
+    let isFirstRender = true;
+
+    const renderModalBody = (refocusInfo = null) => {
         const pinnedId = state.pinnedSections[courseKey] || '';
         const excludedSet = new Set(state.excludedSections[courseKey] || []);
 
@@ -60,7 +124,7 @@ export function openSectionsModal(courseKey, onRulesChanged) {
 
         root.innerHTML = `
             <div class="win-modal-backdrop" role="presentation">
-                <div class="win-window win-modal" role="dialog" aria-modal="true" aria-labelledby="secModalTitle">
+                <div class="win-window win-modal" role="dialog" aria-modal="true" aria-labelledby="secModalTitle" tabindex="-1">
                     <div class="win-titlebar">
                         <span class="win-title-text" id="secModalTitle">إدارة شعب: ${esc(meta.name)}</span>
                         <div class="win-controls">
@@ -92,7 +156,7 @@ export function openSectionsModal(courseKey, onRulesChanged) {
             resetBtn.addEventListener('click', () => {
                 delete state.pinnedSections[courseKey];
                 delete state.excludedSections[courseKey];
-                renderModalBody();
+                renderModalBody({ type: 'reset' });
                 onRulesChanged();
             });
         }
@@ -126,22 +190,22 @@ export function openSectionsModal(courseKey, onRulesChanged) {
                     delete state.excludedSections[courseKey];
                 }
 
-                renderModalBody();
+                renderModalBody({ type: 'rule', secId, action });
                 onRulesChanged();
             });
         });
-    };
 
-    if (activeKeyDownHandler) {
-        document.removeEventListener('keydown', activeKeyDownHandler);
-        activeKeyDownHandler = null;
-    }
-    activeKeyDownHandler = e => {
-        if (e.key === 'Escape') {
-            closeWinModal();
+        activateWinModal(root, { focusFirst: isFirstRender });
+        isFirstRender = false;
+
+        if (refocusInfo?.type === 'reset') {
+            root.querySelector('#secModalResetBtn')?.focus();
+        } else if (refocusInfo?.type === 'rule') {
+            const targetRow = [...root.querySelectorAll('.sec-modal-row')]
+                .find(r => r.dataset.secId === refocusInfo.secId);
+            targetRow?.querySelector(`.sec-rule-btn[data-action="${refocusInfo.action}"]`)?.focus();
         }
     };
-    document.addEventListener('keydown', activeKeyDownHandler);
 
     renderModalBody();
 }

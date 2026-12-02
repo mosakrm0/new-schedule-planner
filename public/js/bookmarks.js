@@ -1,6 +1,6 @@
 import { state, saveBookmarksForCurrentScope } from './state.js';
 import { esc, showToast, formatMinutes12, getScheduleCredits, getScheduleFingerprint } from './utils.js';
-import { closeWinModal } from './sections-modal.js';
+import { closeWinModal, activateWinModal } from './sections-modal.js';
 
 const { getCourseName, getCourseCode, scoreSchedule } = window.ScheduleCore;
 
@@ -14,8 +14,8 @@ export function toggleBookmark(schedule, score) {
     const idx = state.savedSchedules.findIndex(item => item.fingerprint === fp);
     if (idx !== -1) {
         state.savedSchedules.splice(idx, 1);
-        saveBookmarksForCurrentScope();
-        showToast('تمت إزالة الجدول من المحفوظات');
+        const saved = saveBookmarksForCurrentScope();
+        if (saved) showToast('تمت إزالة الجدول من المحفوظات');
         renderBookmarksBar();
         return false;
     }
@@ -44,8 +44,8 @@ export function toggleBookmark(schedule, score) {
         },
         sections: compact
     });
-    saveBookmarksForCurrentScope();
-    showToast('تم حفظ الجدول للمقارنة');
+    const saved = saveBookmarksForCurrentScope();
+    if (saved) showToast('تم حفظ الجدول للمقارنة');
     renderBookmarksBar();
     return true;
 }
@@ -85,6 +85,8 @@ export function renderBookmarksBar() {
 export function openCompareModal() {
     const root = document.getElementById('winModalRoot');
     if (!root || state.savedSchedules.length === 0) return;
+
+    let isFirstRender = true;
 
     const renderCompare = () => {
         if (state.savedSchedules.length === 0) {
@@ -126,7 +128,7 @@ export function openCompareModal() {
 
         root.innerHTML = `
             <div class="win-modal-backdrop" role="presentation">
-                <div class="win-window win-modal win-modal-wide" role="dialog" aria-modal="true" aria-labelledby="compareModalTitle">
+                <div class="win-window win-modal win-modal-wide" role="dialog" aria-modal="true" aria-labelledby="compareModalTitle" tabindex="-1">
                     <div class="win-titlebar">
                         <span class="win-title-text" id="compareModalTitle">مقارنة الجداول المحفوظة (${items.length})</span>
                         <div class="win-controls">
@@ -156,6 +158,9 @@ export function openCompareModal() {
                 renderCompare();
             });
         });
+
+        activateWinModal(root, { focusFirst: isFirstRender });
+        isFirstRender = false;
     };
 
     renderCompare();

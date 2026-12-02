@@ -105,16 +105,31 @@ export function loadBookmarksForCurrentScope() {
     }
 }
 
+let lastStorageWarningAt = 0;
+
+function notifyStorageWriteError(err) {
+    console.warn('localStorage write failed:', err);
+    const now = Date.now();
+    if (now - lastStorageWarningAt > 10000) {
+        lastStorageWarningAt = now;
+        showToast('تعذّر حفظ التغييرات محلياً (قد تكون مساحة التخزين ممتلئة أو التصفح الخاص مفعّلاً)', 4000);
+    }
+}
+
 export function saveBookmarksForCurrentScope() {
     const scope = getBookmarkStorageScope();
-    if (!scope) return;
+    if (!scope) return true;
     try {
         const raw = localStorage.getItem(BOOKMARKS_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
         const all = (parsed && typeof parsed === 'object') ? parsed : {};
         all[scope] = state.savedSchedules;
         localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(all));
-    } catch (_) { }
+        return true;
+    } catch (err) {
+        notifyStorageWriteError(err);
+        return false;
+    }
 }
 
 export function saveSelectionsToStorage() {
@@ -128,7 +143,11 @@ export function saveSelectionsToStorage() {
             pinned: state.pinnedSections,
             excluded: state.excludedSections
         }));
-    } catch (_) { }
+        return true;
+    } catch (err) {
+        notifyStorageWriteError(err);
+        return false;
+    }
 }
 
 function clampMinutes(val) {

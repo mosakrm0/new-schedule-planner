@@ -141,3 +141,15 @@ test('security headers omit HSTS when ENABLE_HSTS_UPGRADE is false and /data inc
     assert.equal(res.headers.get('strict-transport-security'), null);
     assert.ok(res.headers.get('ratelimit') || res.headers.get('ratelimit-limit'));
 });
+
+test('sendRMI aborts immediately during retry backoff when signal is aborted', async () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 30);
+    const start = Date.now();
+    await assert.rejects(
+        () => sendRMI('http://127.0.0.1:1/rmi', { method: 'getColleges', paramsCount: '0' }, 2, controller.signal),
+        /Aborted/
+    );
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 220, `Expected fast abort (<220ms), got ${elapsed}ms`);
+});
