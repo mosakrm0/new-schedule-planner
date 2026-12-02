@@ -30,6 +30,9 @@ COPY --chown=appuser:appuser package.json server.js ./
 COPY --chown=appuser:appuser lib ./lib
 COPY --chown=appuser:appuser public ./public
 
+# Create writable /data directory for optional DATA_DIR volume
+RUN mkdir -p /data && chown appuser:appuser /data
+
 ENV NODE_ENV=production
 
 USER appuser
