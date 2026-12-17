@@ -60,6 +60,14 @@ export function formatMinutes12(mins) {
     return `${h12}:${mm} ${period}`;
 }
 
+export function formatBreakMinutes(breaks) {
+    const total = Number(breaks) || 0;
+    if (total <= 0) return 'بدون بريكات';
+    const breakHours = Math.floor(total / 60);
+    const breakMins = total % 60;
+    return breakHours > 0 ? `${breakHours}س ${breakMins}د` : `${breakMins}د`;
+}
+
 export function formatTimeSlotsHTML(section) {
     const parsed = section._parsedSlots;
     const rawSlots = section._rawSlots || parseMultiSlots(typeof section === 'string' ? section : section['الاوقات']);

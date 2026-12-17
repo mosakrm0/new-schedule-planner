@@ -5,3 +5,4 @@ node_modules/
 public/data/*.tmp
 .DS_Store
 npm-debug.log*
+Notes.docx

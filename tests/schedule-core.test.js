@@ -1,15 +1,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
+    normalizeAr,
+    getCourseName,
+    getCourseKey,
     getSectionMode,
     isBlendedSection,
     isOnlineSection,
+    isClosedSection,
     parseMultiSlots,
     parseSlotPairMinutes,
     parseSectionSlots,
     checkConflict,
+    countDays,
     countBreakMinutes,
     mergeDayIntervals,
+    getTimeBounds,
     scoreSchedule,
     filterCourseSections,
     solveSchedules,
@@ -411,16 +419,19 @@ test('solveSchedules respects pinnedSections and excludedSections per course', (
 });
 
 test('solveSchedules stops early on unsolvable multi-course input when maxEvaluations is small', () => {
-    const courseA = Array.from({ length: 4 }, (_, i) => makeSection('A', String(i + 1), 'ح 08:00 09:00'));
-    const courseB = Array.from({ length: 4 }, (_, i) => makeSection('B', String(i + 1), 'ح 08:00 09:00'));
-    const courseC = Array.from({ length: 4 }, (_, i) => makeSection('C', String(i + 1), 'ح 08:00 09:00'));
+    // 5 courses competing for 4 identical time slots: pairwise compatible, multi-way unsolvable
+    const slots = ['ح 08:00 09:00', 'ح 09:00 10:00', 'ح 10:00 11:00', 'ح 11:00 12:00'];
+    const courses = ['A', 'B', 'C', 'D', 'E'].map(name =>
+        slots.map((time, idx) => makeSection(name, String(idx + 1), time))
+    );
 
-    const res = solveSchedules([courseA, courseB, courseC], {
+    const res = solveSchedules(courses, {
         maxEvaluations: 5,
         timeLimitMs: 5000
     });
     assert.equal(res.totalFound, 0);
     assert.equal(res.stoppedEarly, true);
+    assert.equal(res.conflictReason, 'timeout');
 });
 
 test('parseSlotPairMinutes handles 00:xx start times without adding 12h to end hour', () => {
@@ -439,4 +450,224 @@ test('buildCourseCatalog disambiguates getSectionId for colliding code/section/t
     assert.equal(secs.length, 3);
     assert.notEqual(getSectionId(secs[0]), getSectionId(secs[1]));
     assert.equal(getSectionId(secs[2]), 'CS201|2|ح ث 11:00 12:00');
+});
+
+test('solveSchedules short-circuits on pairwise conflicts before backtracking and handles TBA/unscheduled sections', () => {
+    const compatibleCourses = ['C1', 'C2', 'C3', 'C4'].map((name, ci) =>
+        Array.from({ length: 5 }, (_, si) =>
+            makeSection(name, String(si + 1), `ن ${8 + ci}:00 ${9 + ci}:00`)
+        )
+    );
+    const confX = Array.from({ length: 6 }, (_, i) => makeSection('X', String(i + 1), 'ح 08:00 09:00'));
+    const confY = Array.from({ length: 6 }, (_, i) => makeSection('Y', String(i + 1), 'ح 08:00 09:00'));
+
+    // Even with maxEvaluations: 1, pairwise pre-check reports pairwise immediately without stoppedEarly
+    const res = solveSchedules([...compatibleCourses, confX, confY], { maxEvaluations: 1, timeLimitMs: 5000 });
+    assert.equal(res.totalFound, 0);
+    assert.equal(res.stoppedEarly, false);
+    assert.equal(res.conflictReason, 'pairwise');
+    assert.deepEqual(res.incompatiblePairTuples, [['X', 'Y']]);
+    assert.deepEqual(res.incompatiblePairs, ['X | Y']);
+
+    // An unscheduled (0-slot) section makes its course compatible with all others
+    const unscheduled = makeSection('X', '7', '');
+    const withTba = solveSchedules([[...confX, unscheduled], confY]);
+    assert.equal(withTba.totalFound, 6);
+    assert.equal(withTba.conflictReason, '');
+});
+
+test('solveSchedules enforces inner-loop maxEvaluations and timeLimitMs on large conflicting lists', () => {
+    const courseA = Array.from({ length: 200 }, (_, i) => makeSection('A', String(i + 1), 'ح 08:00 09:00'));
+    courseA.push(makeSection('A', '201', 'ح 10:00 11:00'));
+    const courseB = Array.from({ length: 1000 }, (_, i) => makeSection('B', String(i + 1), 'ح 08:00 09:00'));
+
+    // Pairwise compatible (A:201 with B:*), but inner loop hits maxEvaluations when evaluating B
+    const resBudget = solveSchedules([courseA, courseB], { maxEvaluations: 50, timeLimitMs: 5000 });
+    assert.equal(resBudget.stoppedEarly, true);
+    assert.equal(resBudget.wasCapped, true);
+
+    // Three-way conflict across large section lists hits timeLimitMs inside inner loop
+    const big1 = Array.from({ length: 500 }, (_, i) => makeSection('B1', String(i + 1), i === 0 ? 'ح 08:00 09:00' : 'ن 08:00 09:00'));
+    const big2 = Array.from({ length: 500 }, (_, i) => makeSection('B2', String(i + 1), i === 0 ? 'ح 08:00 09:00' : 'ن 08:00 09:00'));
+    const big3 = Array.from({ length: 500 }, (_, i) => makeSection('B3', String(i + 1), i === 0 ? 'ح 08:00 09:00' : 'ن 08:00 09:00'));
+    const resTimeout = solveSchedules([big1, big2, big3], { maxEvaluations: 10000000, timeLimitMs: 1 });
+    assert.equal(resTimeout.totalFound, 0);
+    assert.equal(resTimeout.stoppedEarly, true);
+    assert.equal(resTimeout.conflictReason, 'timeout');
+});
+
+test('parseSectionSlots aligns نمط الاوقات by || block across multi-pair and unparsed leading blocks', () => {
+    const multiPair = parseSectionSlots({
+        'اسم المادة': 'MP',
+        'ش.': '1',
+        'رقم المادة': 'MP1',
+        'س.': '3',
+        'الاوقات': 'ح ث 08:30 09:30 10:30 11:30 || ن 05:00 06:00',
+        'نمط الاوقات': 'onsite || online',
+        'القاعات': '101 / ONLINE',
+        'الحالة': 'متاحة',
+        'ملاحظات': 'مدمج'
+    });
+    assert.equal(multiPair._parsedSlots.length, 3);
+    assert.equal(multiPair._parsedSlots[0].isOnline, false);
+    assert.equal(multiPair._parsedSlots[1].isOnline, false);
+    assert.equal(multiPair._parsedSlots[2].isOnline, true);
+
+    const unparsedPrefix = parseSectionSlots({
+        'اسم المادة': 'UP',
+        'ش.': '1',
+        'رقم المادة': 'UP1',
+        'س.': '3',
+        'الاوقات': 'غير محدد || ن 05:00 06:00',
+        'نمط الاوقات': 'onsite || online',
+        'القاعات': '101 / ONLINE',
+        'الحالة': 'متاحة',
+        'ملاحظات': 'مدمج'
+    });
+    assert.equal(unparsedPrefix._parsedSlots.length, 1);
+    assert.equal(unparsedPrefix._parsedSlots[0].isOnline, true);
+});
+
+test('parseSectionSlots blended evening fallback marks >=17:00 slots online when نمط الاوقات is empty', () => {
+    const synthetic = parseSectionSlots({
+        'اسم المادة': 'BL_FALLBACK',
+        'ش.': '1',
+        'رقم المادة': 'BLF1',
+        'س.': '3',
+        'الاوقات': 'ن ر 11:30 01:30 || ح ث 11:30 01:30 || ر 05:00 07:00',
+        'القاعات': '6ج / ONLINE',
+        'الحالة': 'متاحة',
+        'ملاحظات': 'مدمج',
+        'نمط الاوقات': ''
+    });
+    assert.equal(synthetic._parsedSlots.length, 3);
+    assert.equal(synthetic._parsedSlots[0].isOnline, false);
+    assert.equal(synthetic._parsedSlots[1].isOnline, false);
+    assert.equal(synthetic._parsedSlots[2].isOnline, true);
+    assert.equal(countBreakMinutes([synthetic]), 0);
+
+    // Pure evening blended without daytime slot should not infer online automatically
+    const eveningOnly = parseSectionSlots({
+        'اسم المادة': 'BL_EVENING',
+        'ش.': '1',
+        'رقم المادة': 'BLE1',
+        'س.': '3',
+        'الاوقات': 'ر 05:00 07:00',
+        'القاعات': '6ج / ONLINE',
+        'الحالة': 'متاحة',
+        'ملاحظات': 'مدمج',
+        'نمط الاوقات': ''
+    });
+    assert.equal(eveningOnly._parsedSlots[0].isOnline, false);
+
+    // Verify real bundled CSV rows: alia_2.csv:12 and zarqa_3.csv:6
+    const parseLine = (line) => {
+        const out = [];
+        let cur = '';
+        let inQ = false;
+        for (let i = 0; i < line.length; i++) {
+            const c = line[i];
+            if (c === '"') {
+                if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+                else inQ = !inQ;
+            } else if (c === ',' && !inQ) { out.push(cur); cur = ''; }
+            else cur += c;
+        }
+        out.push(cur);
+        return out;
+    };
+    const loadRow = (file, lineNumber) => {
+        const lines = fs.readFileSync(path.join(__dirname, '..', 'public', 'data', file), 'utf8')
+            .replace(/^\uFEFF/, '')
+            .split(/\r?\n/);
+        const headers = parseLine(lines[0]);
+        const vals = parseLine(lines[lineNumber - 1]);
+        const row = {};
+        headers.forEach((h, i) => { row[h] = vals[i] || ''; });
+        return parseSectionSlots(row);
+    };
+
+    const aliaRow12 = loadRow('alia_2.csv', 12);
+    assert.equal(countBreakMinutes([aliaRow12]), 0);
+
+    const zarqaRow6 = loadRow('zarqa_3.csv', 6);
+    assert.equal(filterCourseSections([zarqaRow6], { maxEndMinutes: 960 }).length, 1);
+});
+
+test('parseSlotPairMinutes rejects non-07:xx equal pairs and getCourseName avoids keys[2] fallback', () => {
+    assert.deepEqual(parseSlotPairMinutes('08:00', '08:00', 'onsite'), { start: 0, end: 0 });
+    assert.deepEqual(parseSlotPairMinutes('12:30', '12:30', 'onsite'), { start: 0, end: 0 });
+    assert.deepEqual(parseSlotPairMinutes('07:30', '07:30', 'onsite'), { start: 450, end: 1170 });
+    assert.deepEqual(parseSlotPairMinutes('11:30', '01:30', 'onsite'), { start: 690, end: 810 });
+
+    assert.equal(getCourseName({
+        'الكلية': 'الهندسة',
+        'القسم': 'الحاسوب',
+        'رقم المادة': 'CS101',
+        'اسم المادة': '12345',
+        'س.': '3'
+    }), '');
+    assert.equal(getCourseName({ 'اسم المادة': '  تراكيب  البيانات  ' }), 'تراكيب البيانات');
+    assert.equal(getCourseName(null), '');
+});
+
+test('normalizeAr strips Arabic diacritics and normalizes ة/ه alongside أإآ/ى/ـ', () => {
+    assert.equal(
+        normalizeAr('التمكين الاجتماعي للأسْرَةِ'),
+        normalizeAr('التمكين الاجتماعي للاسره')
+    );
+    assert.equal(normalizeAr('مُحَاضَرَةٌ فـي الكِيمْيَاءِ الحيوية'), 'محاضره في الكيمياء الحيويه');
+    assert.equal(normalizeAr('على'), 'علي');
+    assert.equal(normalizeAr(null), '');
+});
+
+test('unit helpers: isClosedSection, getCourseKey, countDays, getTimeBounds, least_breaks, and edge solveSchedules', () => {
+    assert.equal(isClosedSection({ 'الحالة': 'مغلقة' }), true);
+    assert.equal(isClosedSection({ 'الحالة': ' متاحة ' }), false);
+
+    assert.equal(getCourseKey({ 'رقم المادة': 'CS101', 'اسم المادة': 'برمجة', 'القسم': 'الحاسوب' }), 'CS101::الحاسوب');
+    assert.equal(getCourseKey({ 'اسم المادة': 'برمجة' }), 'برمجة::أخرى');
+
+    // countDays ignores online sections & online slots
+    const onsite = makeSection('OS', '1', 'ح ن 08:00 09:00');
+    const online = makeSection('ON', '1', 'ث ر خ 17:00 18:00', 'متاحة', 'online');
+    assert.equal(countDays([onsite, online]), 2);
+
+    // getTimeBounds weights avgStart by day count and falls back to online slots when no onsite slots exist
+    const fourDayEarly = makeSection('E4', '1', 'ح ن ث ر 08:00 09:00'); // 4 days * 480
+    const oneDayLate = makeSection('L1', '1', 'خ 13:00 14:00');         // 1 day * 780 -> (4*480 + 780)/5 = 540
+    const boundsWeighted = getTimeBounds([fourDayEarly, oneDayLate]);
+    assert.equal(boundsWeighted.earliest, 480);
+    assert.equal(boundsWeighted.latest, 840);
+    assert.equal(boundsWeighted.avgStart, 540);
+
+    const boundsOnlineOnly = getTimeBounds([online]);
+    assert.equal(boundsOnlineOnly.earliest, 1020);
+    assert.equal(boundsOnlineOnly.latest, 1080);
+    assert.equal(boundsOnlineOnly.avgStart, 1020);
+
+    // least_breaks: fewer days beats earlier latest when breaks are tied
+    const twoDaysZeroBreaks = [
+        makeSection('D1', '1', 'ح ن 15:00 16:00'),
+        makeSection('D2', '1', 'ح ن 16:00 17:00')
+    ]; // 0 breaks, 2 days, latest = 1020
+    const fourDaysZeroBreaks = [
+        makeSection('F1', '1', 'ح ن ث ر 08:00 09:00'),
+        makeSection('F2', '1', 'ح ن ث ر 09:00 10:00')
+    ]; // 0 breaks, 4 days, latest = 600
+    assert.ok(
+        scoreSchedule(twoDaysZeroBreaks, 'least_breaks').total <
+        scoreSchedule(fourDaysZeroBreaks, 'least_breaks').total
+    );
+
+    // Empty and single-course solveSchedules
+    const emptyRes = solveSchedules([]);
+    assert.equal(emptyRes.totalFound, 0);
+    assert.equal(emptyRes.conflictReason, '');
+
+    const tba = makeSection('TBA', '1', '');
+    assert.equal(tba._parsedSlots.length, 0);
+    const singleRes = solveSchedules([[tba]]);
+    assert.equal(singleRes.totalFound, 1);
+    assert.deepEqual(getTimeBounds([tba]), { earliest: 0, latest: 0, avgStart: 0 });
 });

@@ -14,6 +14,7 @@ const {
     getMetadataPath,
     getCachedMetadata,
     setCachedMetadata,
+    normalizeMetadata,
     loadMetadataSync,
     writeMetadataAtomic,
     waitForMetadataWrites,
@@ -53,7 +54,7 @@ if (trustProxyEnv === 'true') {
     app.set('trust proxy', 1);
 }
 
-const enableHstsUpgrade = process.env.ENABLE_HSTS_UPGRADE === 'true';
+const enableHstsUpgrade = (process.env.ENABLE_HSTS_UPGRADE || '').trim().toLowerCase() === 'true';
 
 app.use(helmet({
     hsts: enableHstsUpgrade ? undefined : false,
@@ -123,7 +124,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
             res.setHeader('Cache-Control', 'no-cache');
         } else if (ext === '.csv' || ext === '.json') {
             res.setHeader('Cache-Control', 'public, max-age=300');
-        } else if (/\.(jpg|jpeg|png|gif|webp|woff2?)$/.test(filePath)) {
+        } else if (/\.(jpg|jpeg|png|gif|webp|woff2?)$/i.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=86400');
         }
     }
@@ -131,15 +132,18 @@ app.use(express.static(path.join(__dirname, 'public'), {
 
 app.get('/last-update', apiLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const cached = getCachedMetadata();
+    const cached = normalizeMetadata(getCachedMetadata());
     if (cached) {
         return res.json(cached);
     }
     try {
         const raw = await fs.promises.readFile(getMetadataPath(), 'utf8');
-        const parsed = JSON.parse(raw);
-        setCachedMetadata(parsed);
-        res.json(parsed);
+        const normalized = normalizeMetadata(JSON.parse(raw));
+        if (!normalized) {
+            return res.json({ lastUpdate: null, files: {} });
+        }
+        setCachedMetadata(normalized);
+        res.json(normalized);
     } catch {
         res.json({ lastUpdate: null, files: {} });
     }
@@ -193,11 +197,24 @@ function shutdown(signal) {
 }
 
 function startServer() {
-    if (process.env.DISABLE_SCRAPER !== 'true') {
+    if ((process.env.DISABLE_SCRAPER || '').trim().toLowerCase() !== 'true') {
         startupTimer = setTimeout(() => maybeRunScraperJob(DATA_DIR), 1000);
         scrapeInterval = setInterval(() => maybeRunScraperJob(DATA_DIR), SCRAPE_CHECK_MS);
     }
-    const PORT = process.env.PORT || 3000;
+    let PORT = 3000;
+    if (process.env.PORT !== undefined && process.env.PORT !== '') {
+        const portStr = String(process.env.PORT).trim();
+        if (!/^\d+$/.test(portStr)) {
+            console.error(`[Server] Invalid PORT "${process.env.PORT}": must be an integer between 0 and 65535.`);
+            process.exit(1);
+        }
+        const parsedPort = Number(portStr);
+        if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+            console.error(`[Server] Invalid PORT "${process.env.PORT}": must be an integer between 0 and 65535.`);
+            process.exit(1);
+        }
+        PORT = parsedPort;
+    }
     httpServer = app.listen(PORT, () => console.log(`Server running -> 0.0.0.0:${PORT}`));
 
     httpServer.on('error', err => {

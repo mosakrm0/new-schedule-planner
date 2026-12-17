@@ -7,11 +7,12 @@ export async function exportSchedule(cardElement, rank, btnElement) {
     }
 
     const isMobile = window.innerWidth <= 760;
+    const exportId = `exp-${rank}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     try {
         btnElement.textContent = 'جاري التصدير...';
         btnElement.disabled = true;
-        cardElement.dataset.exportTarget = '1';
+        cardElement.dataset.exportTarget = exportId;
 
         const canvas = await html2canvas(cardElement, {
             scale: window.devicePixelRatio > 1 ? 2 : 1.5,
@@ -20,7 +21,7 @@ export async function exportSchedule(cardElement, rank, btnElement) {
             windowWidth: isMobile ? 1024 : document.documentElement.offsetWidth,
             width: isMobile ? 1024 : undefined,
             onclone(clonedDoc) {
-                const clonedCard = clonedDoc.querySelector('[data-export-target="1"]');
+                const clonedCard = clonedDoc.querySelector(`[data-export-target="${exportId}"]`);
                 if (!clonedCard) return;
                 clonedCard.classList.add('open');
                 const clonedScroll = clonedCard.querySelector('.calendar-scroll-wrap');
@@ -65,7 +66,9 @@ export async function exportSchedule(cardElement, rank, btnElement) {
         console.error('Error exporting image:', err);
         showToast('حدث خطأ أثناء تصدير الصورة');
     } finally {
-        delete cardElement.dataset.exportTarget;
+        if (cardElement.dataset.exportTarget === exportId) {
+            delete cardElement.dataset.exportTarget;
+        }
         btnElement.textContent = 'تصدير';
         btnElement.disabled = false;
     }

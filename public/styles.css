@@ -1426,10 +1426,10 @@ select:focus-visible,
 
 .calendar-grid {
     display: grid;
-    grid-template-columns: 66px repeat(var(--cal-days, 6), minmax(80px, 1fr));
+    grid-template-columns: 66px repeat(var(--cal-days, 6), minmax(126px, 1fr));
     grid-template-rows: 30px repeat(24, 30px);
     grid-auto-rows: 30px;
-    min-width: 580px;
+    min-width: 822px;
     border: 2px solid var(--win-dark);
     background: #ffffff;
 }
@@ -1487,8 +1487,11 @@ select:focus-visible,
 }
 
 .cal-event-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
+    min-width: 0;
 }
 
 .cal-event-time {
@@ -1496,6 +1499,8 @@ select:focus-visible,
     font-weight: 600;
     opacity: 0.92;
     font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .cal-event-compact {
@@ -1509,7 +1514,9 @@ select:focus-visible,
 }
 
 .cal-event-compact .cal-event-title {
+    display: block;
     white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 .cal-event-compact .cal-event-time {
@@ -1836,10 +1843,15 @@ select:focus-visible,
         gap: 6px;
     }
 
+    .btn-bookmark,
     .btn-calendar,
     .btn-export {
         min-height: 36px;
         width: 100%;
+    }
+
+    .card-actions .btn-export {
+        grid-column: 1 / -1;
     }
 
     .table-header {
@@ -1889,8 +1901,8 @@ select:focus-visible,
     }
 
     .calendar-grid {
-        grid-template-columns: 54px repeat(var(--cal-days, 6), minmax(72px, 1fr));
-        min-width: 490px;
+        grid-template-columns: 54px repeat(var(--cal-days, 6), minmax(126px, 1fr));
+        min-width: 810px;
     }
 
     .footer-content.win-statusbar {

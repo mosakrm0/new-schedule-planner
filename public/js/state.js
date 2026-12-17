@@ -48,6 +48,8 @@ export const state = {
     csvLoadSeq: 0,
     subCollegeAbortController: null,
     subCollegeLoadSeq: 0,
+    lastUpdateAbortController: null,
+    lastUpdateSeq: 0,
     resultsStale: false,
     expandedDepts: new Set(),
     hasInitializedAccordion: false,
@@ -98,8 +100,28 @@ export function loadBookmarksForCurrentScope() {
             return;
         }
         const parsed = JSON.parse(raw);
-        const list = parsed && typeof parsed === 'object' ? parsed[scope] : null;
-        state.savedSchedules = Array.isArray(list) ? list : [];
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            state.savedSchedules = [];
+            return;
+        }
+        const list = parsed[scope];
+        if (!Array.isArray(list)) {
+            state.savedSchedules = [];
+            return;
+        }
+        state.savedSchedules = list
+            .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+            .map(item => ({
+                ...item,
+                credits: Number.isFinite(Number(item?.credits)) ? Number(item.credits) : 0,
+                score: {
+                    days: Number.isFinite(Number(item?.score?.days)) ? Number(item.score.days) : 0,
+                    breaks: Number.isFinite(Number(item?.score?.breaks)) ? Number(item.score.breaks) : 0,
+                    earliest: Number.isFinite(Number(item?.score?.earliest)) ? Number(item.score.earliest) : 0,
+                    latest: Number.isFinite(Number(item?.score?.latest)) ? Number(item.score.latest) : 0
+                },
+                sections: Array.isArray(item.sections) ? item.sections : []
+            }));
     } catch (_) {
         state.savedSchedules = [];
     }
@@ -119,10 +141,19 @@ function notifyStorageWriteError(err) {
 export function saveBookmarksForCurrentScope() {
     const scope = getBookmarkStorageScope();
     if (!scope) return true;
+    let all = {};
     try {
         const raw = localStorage.getItem(BOOKMARKS_KEY);
-        const parsed = raw ? JSON.parse(raw) : {};
-        const all = (parsed && typeof parsed === 'object') ? parsed : {};
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                all = parsed;
+            }
+        }
+    } catch (_) {
+        all = {};
+    }
+    try {
         all[scope] = state.savedSchedules;
         localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(all));
         return true;
@@ -154,10 +185,23 @@ function clampMinutes(val) {
     return Number.isFinite(val) && val >= 0 && val <= 1440 ? val : null;
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function createDefaultPrefs() {
+    return {
+        sortMode: 'balanced',
+        openOnly: true,
+        excludedDays: [],
+        minStartMinutes: null,
+        maxEndMinutes: null
+    };
+}
+
 function sanitizePinnedSections(obj) {
     const out = {};
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
     for (const key of Object.keys(obj)) {
+        if (FORBIDDEN_KEYS.has(key)) continue;
         const val = obj[key];
         if (typeof val === 'string' && val.length > 0) {
             out[key] = val;
@@ -170,6 +214,7 @@ function sanitizeExcludedSections(obj) {
     const out = {};
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
     for (const key of Object.keys(obj)) {
+        if (FORBIDDEN_KEYS.has(key)) continue;
         const val = obj[key];
         if (Array.isArray(val)) {
             const cleaned = [...new Set(val.filter(item => typeof item === 'string' && item.length > 0))];
@@ -184,6 +229,14 @@ export function parseStateFromHash() {
     if (!hash.startsWith('#') || hash.length <= 1) return false;
     const params = new URLSearchParams(hash.slice(1));
     if (!params.has('s') && !params.has('c')) return false;
+
+    state.currentServer = '';
+    state.currentDegree = '';
+    state.currentSubCollege = '';
+    state.selectedCourses.clear();
+    state.pinnedSections = {};
+    state.excludedSections = {};
+    state.userPrefs = createDefaultPrefs();
 
     if (params.has('s')) state.currentServer = params.get('s') || '';
     if (params.has('d')) state.currentDegree = params.get('d') || '';

@@ -40,7 +40,7 @@ export function renderCalendar(panel, schedule) {
 
     schedule.forEach(section => {
         (section._parsedSlots || []).forEach(slot => {
-            if (slot.start > 0 && slot.start < minStart) minStart = slot.start;
+            if (slot.start >= 0 && slot.start < minStart) minStart = slot.start;
             if (slot.end > maxEnd) maxEnd = slot.end;
             if ((slot.days || []).includes('ج')) hasFriday = true;
         });

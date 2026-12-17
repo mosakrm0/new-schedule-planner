@@ -35,7 +35,9 @@
         return String(s == null ? '' : s)
             .replace(/\s+/g, ' ')
             .replace(/[ـ]/g, '')
+            .replace(/[\u064B-\u065F\u0670]/g, '')
             .replace(/[أإآ]/g, 'ا')
+            .replace(/ة/g, 'ه')
             .replace(/ى/g, 'ي')
             .trim();
     }
@@ -146,6 +148,7 @@
 
         const s = sh * 60 + m1;
         let e = eh * 60 + m2;
+        if (s === e && h1 !== 7) return { start: 0, end: 0 };
         if (s >= e && h2 >= 1 && h2 <= 11 && (eh + 12) <= 23) {
             eh += 12;
             e = eh * 60 + m2;
@@ -156,7 +159,8 @@
 
     function parseSectionSlots(section) {
         const mode = getSectionMode(section);
-        const rawSlots = parseMultiSlots(section['الاوقات']);
+        const timeStr = String(section['الاوقات'] || '');
+        const rawSlots = parseMultiSlots(timeStr);
         const slotModes = String(section['نمط الاوقات'] || '')
             .split('||')
             .map(m => m.trim().toLowerCase())
@@ -164,24 +168,52 @@
 
         section._mode = mode;
         section._rawSlots = rawSlots;
-        let validIdx = 0;
-        section._parsedSlots = rawSlots
-            .filter(slot => slot.days && slot.start && slot.end)
-            .map(slot => {
-                const slotModeToken = slotModes[validIdx] || '';
-                validIdx++;
-                const slotIsOnline = mode === 'online' || slotModeToken === 'online';
-                const pair = parseSlotPairMinutes(slot.start, slot.end, slotIsOnline ? 'online' : mode);
-                if (pair.start >= pair.end || pair.end > 24 * 60) return null;
-                return {
-                    days: slot.days,
-                    dayMask: computeDayMask(slot.days),
-                    start: pair.start,
-                    end: pair.end,
-                    isOnline: slotIsOnline
-                };
-            })
-            .filter(Boolean);
+
+        const timeBlocks = timeStr.split('||');
+        const parsedItems = [];
+
+        for (let blockIdx = 0; blockIdx < timeBlocks.length; blockIdx++) {
+            const blockSlots = parseMultiSlots(timeBlocks[blockIdx]);
+            const slotModeToken = slotModes[blockIdx] || '';
+            const slotIsOnline = mode === 'online' || slotModeToken === 'online';
+            const slotParseMode = slotIsOnline ? 'online' : mode;
+
+            for (const slot of blockSlots) {
+                if (!slot.days || !slot.start || !slot.end) continue;
+                const pair = parseSlotPairMinutes(slot.start, slot.end, slotParseMode);
+                if (pair.start >= pair.end || pair.end > 24 * 60) continue;
+                parsedItems.push({
+                    rawStart: slot.start,
+                    rawEnd: slot.end,
+                    slot: {
+                        days: slot.days,
+                        dayMask: computeDayMask(slot.days),
+                        start: pair.start,
+                        end: pair.end,
+                        isOnline: slotIsOnline
+                    }
+                });
+            }
+        }
+
+        if (mode === 'blended' && slotModes.length === 0 && parsedItems.length > 0) {
+            const hasDaytime = parsedItems.some(item => item.slot.start < 17 * 60);
+            const hasEvening = parsedItems.some(item => item.slot.start >= 17 * 60);
+            if (hasDaytime && hasEvening) {
+                for (const item of parsedItems) {
+                    if (item.slot.start >= 17 * 60) {
+                        item.slot.isOnline = true;
+                        const reparsed = parseSlotPairMinutes(item.rawStart, item.rawEnd, 'online');
+                        if (reparsed.start < reparsed.end && reparsed.end <= 24 * 60) {
+                            item.slot.start = reparsed.start;
+                            item.slot.end = reparsed.end;
+                        }
+                    }
+                }
+            }
+        }
+
+        section._parsedSlots = parsedItems.map(item => item.slot);
         return section;
     }
 
@@ -261,36 +293,36 @@
         let earliest = Infinity;
         let latest = -Infinity;
         let startSum = 0;
-        let slotCount = 0;
+        let weightSum = 0;
         let hasOnsite = false;
+
+        function recordSlot(slot) {
+            if (slot.start < earliest) earliest = slot.start;
+            if (slot.end > latest) latest = slot.end;
+            const weight = Math.max(1, (slot.days || []).length);
+            startSum += slot.start * weight;
+            weightSum += weight;
+        }
 
         schedule.forEach(s => {
             if (isOnlineSection(s)) return;
             (s._parsedSlots || []).forEach(slot => {
                 if (isSlotOnline(s, slot)) return;
                 hasOnsite = true;
-                if (slot.start < earliest) earliest = slot.start;
-                if (slot.end > latest) latest = slot.end;
-                startSum += slot.start;
-                slotCount++;
+                recordSlot(slot);
             });
         });
 
         if (!hasOnsite) {
             schedule.forEach(s => {
-                (s._parsedSlots || []).forEach(slot => {
-                    if (slot.start < earliest) earliest = slot.start;
-                    if (slot.end > latest) latest = slot.end;
-                    startSum += slot.start;
-                    slotCount++;
-                });
+                (s._parsedSlots || []).forEach(recordSlot);
             });
         }
 
         return {
             earliest: earliest === Infinity ? 0 : earliest,
             latest: latest === -Infinity ? 0 : latest,
-            avgStart: slotCount > 0 ? Math.round(startSum / slotCount) : 0
+            avgStart: weightSum > 0 ? Math.round(startSum / weightSum) : 0
         };
     }
 
@@ -306,7 +338,7 @@
                 total = days * 100000 + breaks * 10 + latest;
                 break;
             case 'least_breaks':
-                total = breaks * 10000 + days * 100 + latest;
+                total = breaks * 100000 + days * 2000 + latest;
                 break;
             case 'morning':
                 total = latest * 1000 + avgStart * 100 + days * 50 + breaks;
@@ -423,6 +455,68 @@
 
         // Fail-first: process courses with fewest sections first
         const ordered = [...filteredCourses].sort((a, b) => a.length - b.length);
+
+        // Fast pairwise compatibility pre-check before backtracking
+        const dedupedCourses = ordered.map(courseSecs => {
+            let hasUnscheduled = false;
+            const bySig = new Map();
+            for (const sec of courseSecs) {
+                const slots = sec._parsedSlots || [];
+                if (slots.length === 0) {
+                    hasUnscheduled = true;
+                    break;
+                }
+                const sig = slots
+                    .map(s => `${s.dayMask}:${s.start}-${s.end}`)
+                    .sort()
+                    .join('|');
+                if (!bySig.has(sig)) bySig.set(sig, sec);
+            }
+            return {
+                hasUnscheduled,
+                sections: hasUnscheduled ? [] : Array.from(bySig.values())
+            };
+        });
+
+        const incompatiblePairs = [];
+        const incompatiblePairTuples = [];
+        for (let i = 0; i < dedupedCourses.length; i++) {
+            if (dedupedCourses[i].hasUnscheduled) continue;
+            for (let j = i + 1; j < dedupedCourses.length; j++) {
+                if (dedupedCourses[j].hasUnscheduled) continue;
+                let canCoexist = false;
+                for (const secA of dedupedCourses[i].sections) {
+                    for (const secB of dedupedCourses[j].sections) {
+                        if (!checkConflict(secA, secB)) {
+                            canCoexist = true;
+                            break;
+                        }
+                    }
+                    if (canCoexist) break;
+                }
+                if (!canCoexist) {
+                    const n1 = ordered[i][0]._courseName || ordered[i][0]['اسم المادة'];
+                    const n2 = ordered[j][0]._courseName || ordered[j][0]['اسم المادة'];
+                    incompatiblePairs.push(`${n1} | ${n2}`);
+                    incompatiblePairTuples.push([n1, n2]);
+                }
+            }
+        }
+
+        if (incompatiblePairs.length > 0) {
+            return {
+                scoredSchedules: [],
+                validSchedules: [],
+                totalFound: 0,
+                wasCapped: false,
+                stoppedEarly: false,
+                incompatiblePairs,
+                incompatiblePairTuples,
+                conflictReason: 'pairwise',
+                filteredOutCourses: []
+            };
+        }
+
         const topK = [];
         let totalFound = 0;
         let nodesVisited = 0;
@@ -444,10 +538,6 @@
 
         function backtrack(idx, current) {
             if (stoppedEarly) return;
-            if (++nodesVisited > maxEvaluations || ((nodesVisited & 1023) === 0 && (Date.now() - startTime) >= timeLimitMs)) {
-                stoppedEarly = true;
-                return;
-            }
             if (idx === ordered.length) {
                 totalFound++;
                 const sched = [...current];
@@ -458,6 +548,10 @@
                 return;
             }
             for (const section of ordered[idx]) {
+                if (++nodesVisited > maxEvaluations || ((nodesVisited & 1023) === 0 && (Date.now() - startTime) >= timeLimitMs)) {
+                    stoppedEarly = true;
+                    return;
+                }
                 let conflict = false;
                 for (const chosen of current) {
                     if (checkConflict(section, chosen)) {
@@ -476,33 +570,9 @@
 
         backtrack(0, []);
 
-        const incompatiblePairs = [];
-        const incompatiblePairTuples = [];
         let conflictReason = '';
         if (totalFound === 0) {
-            for (let i = 0; i < ordered.length; i++) {
-                for (let j = i + 1; j < ordered.length; j++) {
-                    const courseA = ordered[i];
-                    const courseB = ordered[j];
-                    let canCoexist = false;
-                    for (const secA of courseA) {
-                        for (const secB of courseB) {
-                            if (!checkConflict(secA, secB)) {
-                                canCoexist = true;
-                                break;
-                            }
-                        }
-                        if (canCoexist) break;
-                    }
-                    if (!canCoexist) {
-                        const n1 = courseA[0]._courseName || courseA[0]['اسم المادة'];
-                        const n2 = courseB[0]._courseName || courseB[0]['اسم المادة'];
-                        incompatiblePairs.push(`${n1} | ${n2}`);
-                        incompatiblePairTuples.push([n1, n2]);
-                    }
-                }
-            }
-            conflictReason = incompatiblePairs.length > 0 ? 'pairwise' : (stoppedEarly ? 'timeout' : 'multi_way');
+            conflictReason = stoppedEarly ? 'timeout' : 'multi_way';
         }
 
         return {
@@ -511,8 +581,8 @@
             totalFound,
             wasCapped: totalFound > maxSchedules || stoppedEarly,
             stoppedEarly,
-            incompatiblePairs,
-            incompatiblePairTuples,
+            incompatiblePairs: [],
+            incompatiblePairTuples: [],
             conflictReason,
             filteredOutCourses: []
         };
@@ -526,11 +596,6 @@
         if (!section || typeof section !== 'object') return '';
         const name = cleanCourseName(section['اسم المادة']);
         if (name && !/^\d+$/.test(name)) return name;
-        const keys = Object.keys(section).filter(k => !k.startsWith('_'));
-        if (keys.length >= 3) {
-            const third = cleanCourseName(section[keys[2]]);
-            if (third && !/^\d+$/.test(third)) return third;
-        }
         return '';
     }
 

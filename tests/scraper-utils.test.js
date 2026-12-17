@@ -131,6 +131,66 @@ test('detectRowSlotMode, safeParseArrayStrict, and sanitizeCsvCell handle edge c
     assert.equal(sanitizeCsvCell('+123'), "'+123");
     assert.equal(sanitizeCsvCell('@SUM(A1)'), "'@SUM(A1)");
     assert.equal(sanitizeCsvCell('-SUM(A1)'), "'-SUM(A1)");
+    assert.equal(sanitizeCsvCell('-1+1'), "'-1+1");
+    assert.equal(sanitizeCsvCell("-2+CMD|'/C calc'!A0"), "'-2+CMD|'/C calc'!A0");
+    assert.equal(sanitizeCsvCell('-@SUM(1,2)'), "'-@SUM(1,2)");
+    assert.equal(sanitizeCsvCell('-5'), '-5');
+    assert.equal(sanitizeCsvCell('-12.34'), '-12.34');
     assert.equal(sanitizeCsvCell('—'), '—');
     assert.equal(sanitizeCsvCell('08:30 - 09:30'), '08:30 - 09:30');
+});
+
+test('QA-003: stripHtml guards out-of-range/surrogate HTML entities and avoids &amp; double-decoding', () => {
+    assert.equal(stripHtml('&#9999999;'), '&#9999999;');
+    assert.equal(stripHtml('&#xFFFFFF;'), '&#xFFFFFF;');
+    assert.equal(stripHtml('&#0; &#x0; &#55296; &#xDFFF;'), '&#0; &#x0; &#55296; &#xDFFF;');
+    assert.equal(stripHtml('&amp;#9999999; &amp;lt;script&amp;gt;'), '&#9999999; &lt;script&gt;');
+    assert.equal(stripHtml('&#65; &#x1F600;'), 'A 😀');
+});
+
+test('QA-010: safeParseArrayStrict rejects non-empty arrays containing zero valid objects', () => {
+    assert.deepEqual(safeParseArrayStrict('[1, 2, "x", null]'), { ok: false, items: [] });
+    assert.deepEqual(safeParseArrayStrict("[null, 'abc', 42]"), { ok: false, items: [] });
+    assert.deepEqual(safeParseArrayStrict('[]'), { ok: true, items: [] });
+    assert.deepEqual(safeParseArrayStrict('[1, "x", null, {id: 3}]'), { ok: true, items: [{ id: 3 }] });
+});
+
+test('QA-005: processScrapedRows maps per-|| room modes before cleanRoomField collapses separators', () => {
+    const out = processScrapedRows([
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: [
+                '022001121',
+                'التمكين الاقتصادي',
+                '3',
+                '1',
+                'ن ر 11:30 01:30 || ر 05:00 07:00',
+                'د. رائد',
+                '6ج || ONLINE',
+                'متاحة',
+                'مدمج'
+            ]
+        },
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: [
+                '022001122',
+                'مادة أخرى',
+                '3',
+                '1',
+                'ح 08:00 09:00 || ث 10:00 11:00',
+                'د. أمل',
+                '6ج',
+                'متاحة',
+                'مدمج'
+            ]
+        }
+    ], { includeGraduationProjects: false });
+
+    assert.equal(out.length, 2);
+    assert.equal(out[0]['القاعات'], '6ج / ONLINE');
+    assert.equal(out[0]['نمط الاوقات'], 'onsite || online');
+    assert.equal(out[1]['نمط الاوقات'], 'onsite || onsite');
 });

@@ -18,7 +18,7 @@ self.onunhandledrejection = function (e) {
 };
 
 try {
-    importScripts('./schedule-core.js?v=9');
+    importScripts('./schedule-core.js?v=10');
 } catch (err) {
     initError = (err && err.message) ? err.message : 'Failed to load schedule-core.js';
     self.postMessage({ requestId: null, error: initError });

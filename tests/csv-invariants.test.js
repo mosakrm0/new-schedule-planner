@@ -44,11 +44,22 @@ test('all bundled CSV datasets parse with zero inverted or >12h slots', () => {
 
         for (let i = 1; i < lines.length; i++) {
             const values = parseCSVLine(lines[i]);
+            assert.equal(
+                values.length,
+                headers.length,
+                `${file} line ${i + 1}: expected ${headers.length} columns, got ${values.length}`
+            );
             const row = {};
             headers.forEach((h, idx) => { row[h] = values[idx] || ''; });
             if (String(row['الحالة']).trim() === 'ملغاة') continue;
 
             parseSectionSlots(row);
+            for (const rawSlot of row._rawSlots) {
+                assert.ok(
+                    !rawSlot.raw,
+                    `${file} line ${i + 1} (${row['اسم المادة']}): unparsed slot "${rawSlot.raw}"`
+                );
+            }
             for (const slot of row._parsedSlots) {
                 assert.ok(
                     slot.start < slot.end,

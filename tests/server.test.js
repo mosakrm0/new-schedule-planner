@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -15,11 +16,15 @@ process.env.DATA_DIR = tmpDataDir;
 
 const {
     app,
+    SERVERS,
     sendRMI,
     readResponseTextWithLimit,
+    scrapeServer,
+    maybeRunScraperJob,
     writeMetadataAtomic,
     _setMetadataPathForTests
 } = require('../server');
+const { getCachedMetadata, setCachedMetadata, normalizeMetadata } = require('../lib/metadata');
 
 let server;
 let baseUrl;
@@ -87,9 +92,16 @@ test('sendRMI does not retry HTTP 4xx responses', async () => {
     }
 });
 
-test('writeMetadataAtomic recovers after a simulated write failure', async () => {
-    _setMetadataPathForTests(path.join(tmpDataDir, 'nonexistent-dir', 'metadata.json'));
+test('writeMetadataAtomic recovers after a simulated write failure and creates missing parent directories', async () => {
+    const fileBlocker = path.join(tmpDataDir, 'not-a-dir');
+    fs.writeFileSync(fileBlocker, 'blocker', 'utf8');
+    _setMetadataPathForTests(path.join(fileBlocker, 'metadata.json'));
     await assert.rejects(() => writeMetadataAtomic({ lastUpdate: 'bad', files: {} }));
+
+    const nestedMeta = path.join(tmpDataDir, 'auto-created', 'nested', 'metadata.json');
+    _setMetadataPathForTests(nestedMeta);
+    await writeMetadataAtomic({ lastUpdate: '2026-05-30T12:00:00.000Z', files: { nested_3: '2026-05-30T12:00:00.000Z' } });
+    assert.equal(JSON.parse(fs.readFileSync(nestedMeta, 'utf8')).lastUpdate, '2026-05-30T12:00:00.000Z');
 
     _setMetadataPathForTests(tmpMetaPath);
     await writeMetadataAtomic({ lastUpdate: '2026-05-31T00:00:00.000Z', files: { test_3: '2026-05-31T00:00:00.000Z' } });
@@ -152,4 +164,212 @@ test('sendRMI aborts immediately during retry backoff when signal is aborted', a
     );
     const elapsed = Date.now() - start;
     assert.ok(elapsed < 220, `Expected fast abort (<220ms), got ${elapsed}ms`);
+});
+
+test('QA-011: sendRMI rejects HTTP redirects and oversized Content-Length responses', async () => {
+    let redirectTargetHit = false;
+    const mockSrv = http.createServer((req, res) => {
+        if (req.url === '/target') {
+            redirectTargetHit = true;
+            res.end('[]');
+            return;
+        }
+        if (req.url === '/redirect') {
+            res.writeHead(302, { Location: '/target' });
+            res.end();
+            return;
+        }
+        if (req.url === '/huge') {
+            res.writeHead(200, { 'Content-Length': String(10 * 1024 * 1024) });
+            res.end('x');
+            return;
+        }
+        res.statusCode = 404;
+        res.end();
+    });
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    const { port } = mockSrv.address();
+    try {
+        await assert.rejects(
+            () => sendRMI(`http://127.0.0.1:${port}/redirect`, { method: 'getColleges' }, 0)
+        );
+        assert.equal(redirectTargetHit, false);
+
+        await assert.rejects(
+            () => sendRMI(`http://127.0.0.1:${port}/huge`, { method: 'getColleges' }, 0),
+            /Response too large/
+        );
+    } finally {
+        await new Promise(resolve => mockSrv.close(resolve));
+    }
+});
+
+test('QA-004: scrapeServer stops on abort signal without writing partial CSVs or updating metadata', async () => {
+    const abortDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bau-abort-test-'));
+    const abortMetaPath = path.join(abortDir, 'metadata.json');
+    fs.writeFileSync(abortMetaPath, JSON.stringify({ lastUpdate: null, files: {} }), 'utf8');
+    _setMetadataPathForTests(abortMetaPath);
+
+    const controller = new AbortController();
+    let getCoursesCalls = 0;
+
+    const mockSrv = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+            const params = new URLSearchParams(body);
+            const method = params.get('method');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            if (method === 'getColleges') {
+                res.end(JSON.stringify([{ id: 1, name: 'كلية الهندسة' }]));
+            } else if (method === 'getDepartments') {
+                res.end(JSON.stringify([{ id: 10, name: 'الحاسوب' }]));
+            } else if (method === 'getCoursesPagesCount') {
+                res.end('2');
+            } else if (method === 'getCourses') {
+                getCoursesCalls++;
+                if (getCoursesCalls === 1) {
+                    res.end(JSON.stringify([{
+                        no: '101', name: 'مادة 1', hours: '3', sectionNo: '1',
+                        times: 'ح 08:00 09:00', lecturers: 'د. علي', rooms: 'قاعة 1', status: 1, remarks: ''
+                    }]));
+                } else {
+                    controller.abort();
+                    res.end('[]');
+                }
+            } else {
+                res.end('[]');
+            }
+        });
+    });
+
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    const { port } = mockSrv.address();
+    try {
+        const result = await scrapeServer(
+            { key: 'aborttest', name: 'Abort Test', url: `http://127.0.0.1:${port}/rmi` },
+            { lastUpdate: null, files: {} },
+            controller.signal,
+            abortDir
+        );
+        assert.equal(result.wroteAny, false);
+        assert.equal(result.hadFailures, true);
+        assert.equal(fs.existsSync(path.join(abortDir, 'aborttest_3.csv')), false);
+        assert.equal(fs.existsSync(path.join(abortDir, 'aborttest_2.csv')), false);
+    } finally {
+        _setMetadataPathForTests(tmpMetaPath);
+        await new Promise(resolve => mockSrv.close(resolve));
+        fs.rmSync(abortDir, { recursive: true, force: true });
+    }
+});
+
+test('QA-009 & QA-005: scrapeServer safely maps STATUS_DESC and preserves per-|| room modes', async () => {
+    const scrapeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bau-scrape-test-'));
+    const scrapeMetaPath = path.join(scrapeDir, 'metadata.json');
+    fs.writeFileSync(scrapeMetaPath, JSON.stringify({ lastUpdate: null, files: {} }), 'utf8');
+    _setMetadataPathForTests(scrapeMetaPath);
+
+    const mockSrv = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+            const params = new URLSearchParams(body);
+            const method = params.get('method');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            if (method === 'getColleges') {
+                res.end(JSON.stringify([{ id: 1, name: 'كلية الهندسة' }]));
+            } else if (method === 'getDepartments') {
+                res.end(JSON.stringify([{ id: 10, name: 'الحاسوب' }]));
+            } else if (method === 'getCoursesPagesCount') {
+                res.end(params.get('param0') === '3' ? '1' : '0');
+            } else if (method === 'getCourses') {
+                res.end(JSON.stringify([
+                    {
+                        no: '101', name: 'مادة أ', hours: '3', sectionNo: '1',
+                        times: 'ن 10:00 11:00<br>ر 05:00 07:00', lecturers: 'د. علي',
+                        rooms: '6ج<br>ONLINE', status: 'toString', remarks: 'مدمج'
+                    },
+                    {
+                        no: '102', name: 'مادة ب', hours: '3', sectionNo: '1',
+                        times: 'ح 08:00 09:00', lecturers: 'د. سارة',
+                        rooms: 'قاعة 2', status: '1', remarks: ''
+                    }
+                ]));
+            } else {
+                res.end('[]');
+            }
+        });
+    });
+
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    const { port } = mockSrv.address();
+    try {
+        const result = await scrapeServer(
+            { key: 'statustest', name: 'Status Test', url: `http://127.0.0.1:${port}/rmi` },
+            { lastUpdate: null, files: {} },
+            null,
+            scrapeDir
+        );
+        assert.equal(result.wroteAny, true);
+        assert.equal(result.hadFailures, false);
+        const csv = fs.readFileSync(path.join(scrapeDir, 'statustest_3.csv'), 'utf8');
+        assert.ok(!csv.includes('function toString'), 'Prototype property must not leak into status column');
+        assert.ok(csv.includes('"6ج / ONLINE"'));
+        assert.ok(csv.includes('"onsite || online"'));
+        assert.ok(csv.includes('"متاحة"'));
+    } finally {
+        _setMetadataPathForTests(tmpMetaPath);
+        await new Promise(resolve => mockSrv.close(resolve));
+        fs.rmSync(scrapeDir, { recursive: true, force: true });
+    }
+});
+
+test('QA-028: normalizeMetadata, /last-update normalization, and maybeRunScraperJob(dataDir)', async () => {
+    assert.deepEqual(normalizeMetadata({ lastUpdate: '2026-01-01' }), { lastUpdate: '2026-01-01', files: {} });
+    assert.equal(normalizeMetadata([]), null);
+    assert.equal(normalizeMetadata('bad'), null);
+
+    setCachedMetadata(null);
+    fs.writeFileSync(tmpMetaPath, JSON.stringify({ lastUpdate: '2026-06-02T00:00:00.000Z' }), 'utf8');
+    const res = await fetch(`${baseUrl}/last-update`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body, { lastUpdate: '2026-06-02T00:00:00.000Z', files: {} });
+    assert.deepEqual(getCachedMetadata(), { lastUpdate: '2026-06-02T00:00:00.000Z', files: {} });
+
+    // maybeRunScraperJob(customDir) reads customDir/metadata.json rather than global META_PATH
+    const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bau-custom-meta-'));
+    try {
+        const nowIso = new Date().toISOString();
+        const files = {};
+        for (const srv of SERVERS) {
+            files[`${srv.key}_3`] = nowIso;
+            files[`${srv.key}_2`] = nowIso;
+        }
+        fs.writeFileSync(path.join(customDir, 'metadata.json'), JSON.stringify({ lastUpdate: nowIso, files }), 'utf8');
+        await maybeRunScraperJob(customDir);
+    } finally {
+        fs.rmSync(customDir, { recursive: true, force: true });
+    }
+});
+
+test('QA-029: uppercase static asset extensions receive cache header and invalid PORT exits cleanly', async () => {
+    const publicImg = path.join(__dirname, '..', 'public', 'images', 'logo.png');
+    if (fs.existsSync(publicImg)) {
+        const res = await fetch(`${baseUrl}/images/logo.PNG`);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'public, max-age=86400');
+    }
+
+    const child = spawnSync(
+        process.execPath,
+        ['-e', "require('./server').startServer()"],
+        {
+            cwd: path.join(__dirname, '..'),
+            env: { ...process.env, PORT: 'not-a-port', DISABLE_SCRAPER: 'true' },
+            encoding: 'utf8'
+        }
+    );
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /Invalid PORT/);
 });

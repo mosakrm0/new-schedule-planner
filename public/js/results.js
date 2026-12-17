@@ -2,10 +2,12 @@ import { state, ITEMS_PER_PAGE } from './state.js';
 import {
     esc,
     formatMinutes12,
+    formatBreakMinutes,
     formatTimeSlotsHTML,
     formatLecturers,
     formatRooms,
-    getScheduleCredits
+    getScheduleCredits,
+    getScheduleFingerprint
 } from './utils.js';
 import { toggleCalendar } from './calendar.js';
 import { exportSchedule } from './export.js';
@@ -89,7 +91,7 @@ export function renderResults() {
         }
 
         resultsArea.innerHTML = `
-            <div class="no-results">
+            <div class="no-results" role="status" aria-live="polite">
                 <div class="icon"><svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#9a6700" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
                 <h3>لا يوجد جداول متاحة</h3>
                 <p>${esc(headline)}</p>
@@ -114,8 +116,19 @@ export function renderResults() {
         : `تم العثور على <strong>${scored.length}</strong> جدول`;
     header.innerHTML = `
         <h2 class="results-title">الجداول المقترحة</h2>
-        <div class="results-count">${countText}</div>`;
+        <div class="results-count" role="status" aria-live="polite">${countText}</div>`;
     wrapper.appendChild(header);
+
+    if (
+        state.currentServer === 'center'
+        && state.allSections.length > 0
+        && state.allSections.every(s => !s['القاعات'] && !s['ملاحظات'])
+    ) {
+        const centerNotice = document.createElement('div');
+        centerNotice.className = 'cap-warning center-mode-notice';
+        centerNotice.textContent = 'ملاحظة: بيانات سيرفر المركز لا تتضمن القاعات أو تصنيف التعليم الإلكتروني (أونلاين/مدمج)، لذلك تُعامل جميع الشعب كحضورية (وجاهي) في العرض وحساب الترتيب.';
+        wrapper.appendChild(centerNotice);
+    }
 
     if (state.lastWasCapped) {
         const capWarn = document.createElement('div');
@@ -126,13 +139,11 @@ export function renderResults() {
 
     pageSchedules.forEach(({ schedule, score }, idx) => {
         const globalRank = start + idx + 1;
-        const breakHours = Math.floor(score.breaks / 60);
-        const breakMins = score.breaks % 60;
-        const breakLabel = score.breaks === 0 ? 'بدون بريكات'
-            : breakHours > 0 ? `${breakHours}س ${breakMins}د` : `${breakMins}د`;
+        const breakLabel = formatBreakMinutes(score.breaks);
         const totalCredits = getScheduleCredits(schedule);
         const isTop = globalRank <= 3;
         const isInitiallyOpen = idx === 0;
+        const fp = getScheduleFingerprint(schedule);
         const bookmarked = isScheduleBookmarked(schedule);
 
         const card = document.createElement('div');
@@ -166,9 +177,9 @@ export function renderResults() {
         cardActions.className = 'card-actions';
         cardActions.setAttribute('data-html2canvas-ignore', 'true');
         cardActions.innerHTML = `
-            <button type="button" class="btn-bookmark ${bookmarked ? 'bookmarked' : ''}" data-rank="${globalRank}">${bookmarked ? 'محفوظ ★' : 'حفظ ☆'}</button>
-            <button type="button" class="btn-calendar" data-rank="${globalRank}" aria-expanded="false" aria-controls="calendar-${globalRank}">تقويم</button>
-            <button type="button" class="btn-export" data-rank="${globalRank}">تصدير</button>`;
+            <button type="button" class="btn-bookmark ${bookmarked ? 'bookmarked' : ''}" data-rank="${globalRank}" data-fp="${esc(fp)}" aria-pressed="${bookmarked ? 'true' : 'false'}" aria-label="حفظ الجدول رقم ${globalRank}">${bookmarked ? 'محفوظ ★' : 'حفظ ☆'}</button>
+            <button type="button" class="btn-calendar" data-rank="${globalRank}" aria-expanded="false" aria-controls="calendar-${globalRank}" aria-label="عرض التقويم للجدول رقم ${globalRank}">تقويم</button>
+            <button type="button" class="btn-export" data-rank="${globalRank}" aria-label="تصدير الجدول رقم ${globalRank} كصورة">تصدير</button>`;
 
         cardToggle.addEventListener('click', () => {
             const open = card.classList.toggle('open');
@@ -249,6 +260,7 @@ export function renderResults() {
             const nowBookmarked = toggleBookmark(schedule, score);
             e.currentTarget.classList.toggle('bookmarked', nowBookmarked);
             e.currentTarget.textContent = nowBookmarked ? 'محفوظ ★' : 'حفظ ☆';
+            e.currentTarget.setAttribute('aria-pressed', nowBookmarked ? 'true' : 'false');
         });
         cardHeader.querySelector('.btn-export').addEventListener('click', e => {
             e.stopPropagation();
