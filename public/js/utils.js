@@ -52,8 +52,15 @@ export function normalizeCSVRow(row) {
     return out;
 }
 
+export function announceStatus(msg) {
+    const el = document.getElementById('srStatus');
+    if (!el) return;
+    el.textContent = '';
+    el.textContent = msg || '';
+}
+
 export function formatMinutes12(mins) {
-    const h24 = Math.floor(mins / 60);
+    const h24 = Math.floor(mins / 60) % 24;
     const mm = String(mins % 60).padStart(2, '0');
     const period = h24 >= 12 ? 'م' : 'ص';
     const h12 = h24 > 12 ? h24 - 12 : (h24 === 0 ? 12 : h24);

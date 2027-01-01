@@ -2,12 +2,13 @@ import {
     state,
     restoreSelectionsFromStorage,
     saveSelectionsToStorage,
+    parseStateFromHash,
     loadBookmarksForCurrentScope,
     copyShareUrl
 } from './state.js';
 import { esc, showToast, normalizeCSVRow } from './utils.js';
-import { resetResultsToEmpty, renderResults } from './results.js';
-import { openSectionsModal } from './sections-modal.js';
+import { resetResultsToEmpty, renderResults, updateStaleResultsNotice } from './results.js';
+import { openSectionsModal, closeWinModal } from './sections-modal.js';
 import { renderBookmarksBar } from './bookmarks.js';
 
 const {
@@ -22,9 +23,13 @@ const {
 } = window.ScheduleCore;
 
 function getCourseCredits(courseKey) {
-    const metaCredits = state.courseMetaByKey[courseKey]?.credits;
+    const metaCredits = Object.hasOwn(state.courseMetaByKey, courseKey)
+        ? state.courseMetaByKey[courseKey]?.credits
+        : undefined;
     if (Number.isFinite(metaCredits)) return metaCredits;
-    const secs = state.coursesByKey[courseKey];
+    const secs = Object.hasOwn(state.coursesByKey, courseKey)
+        ? state.coursesByKey[courseKey]
+        : null;
     if (!secs || secs.length === 0) return 0;
     const hrs = parseFloat(String(secs[0]['س.'] || '').trim());
     return Number.isFinite(hrs) ? hrs : 0;
@@ -135,7 +140,7 @@ async function preloadSubColleges(degree) {
 
 function courseMatchesSubCollege(courseKey) {
     if (state.currentServer !== 'center' || !state.currentSubCollege) return true;
-    const secs = state.coursesByKey[courseKey];
+    const secs = Object.hasOwn(state.coursesByKey, courseKey) ? state.coursesByKey[courseKey] : null;
     if (!secs || secs.length === 0) return false;
     const normSub = normalizeAr(state.currentSubCollege);
     return secs.some(s => normalizeAr(s['الكلية']) === normSub || String(s['الكلية'] || '').trim() === 'عام');
@@ -156,16 +161,34 @@ function stopScheduleWorker(terminate = false) {
     }
 }
 
+function resetCatalogState() {
+    state.allSections = [];
+    state.coursesByKey = {};
+    state.courseMetaByKey = {};
+    state.coursesByDept = {};
+    state.aliasKeyToCanonical = {};
+    const totalCoursesEl = document.getElementById('totalCoursesCount');
+    const totalSectionsEl = document.getElementById('totalSectionsCount');
+    const totalDeptsEl = document.getElementById('totalDeptsCount');
+    if (totalCoursesEl) totalCoursesEl.textContent = '--';
+    if (totalSectionsEl) totalSectionsEl.textContent = '--';
+    if (totalDeptsEl) totalDeptsEl.textContent = '--';
+}
+
 async function loadCSV(forceRevalidate) {
     const courseList = document.getElementById('courseList');
     if (!state.currentServer || !state.currentDegree) {
+        resetCatalogState();
+        const msg = state.selectedCourses.size > 0
+            ? 'تم العثور على مواد في الرابط لكن بدون تحديد الكلية أو الدرجة العلمية — يرجى اختيارهما من الأعلى والضغط على «عرض المواد».'
+            : 'يرجى تحديد الكلية والدرجة العلمية أولاً من الأعلى للبدء.';
         courseList.innerHTML = `
             <div class="course-list-placeholder">
-                يرجى تحديد الكلية والدرجة العلمية أولاً من الأعلى للبدء.
+                ${msg}
             </div>`;
         updateSelectedCountUI();
         renderSelectedPanel();
-        return;
+        return false;
     }
 
     if (typeof Papa === 'undefined') {
@@ -176,7 +199,7 @@ async function loadCSV(forceRevalidate) {
             </div>`;
         updateSelectedCountUI();
         renderSelectedPanel();
-        return;
+        return false;
     }
 
     if (state.csvAbortController) {
@@ -192,10 +215,10 @@ async function loadCSV(forceRevalidate) {
         if (forceRevalidate) fetchOpts.cache = 'no-cache';
 
         const response = await fetch(`data/${fileKey}.csv`, fetchOpts);
-        if (requestSeq !== state.csvLoadSeq) return;
+        if (requestSeq !== state.csvLoadSeq) return false;
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         let text = await response.text();
-        if (requestSeq !== state.csvLoadSeq) return;
+        if (requestSeq !== state.csvLoadSeq) return false;
 
         text = text.replace(/^\uFEFF/, '');
         const result = Papa.parse(text, { header: true, skipEmptyLines: true, dynamicTyping: false });
@@ -217,15 +240,20 @@ async function loadCSV(forceRevalidate) {
 
         let selectionChanged = false;
         let rulesChanged = false;
+        let staleRulesPruned = false;
         const migrated = new Set();
         const seenNormNames = new Set();
         const nextPinned = {};
         const nextExcluded = {};
         for (const item of state.selectedCourses) {
             let resolvedKey = null;
-            if (state.coursesByKey[item]) {
+            if (Object.hasOwn(state.coursesByKey, item) && state.coursesByKey[item]) {
                 resolvedKey = item;
-            } else if (state.aliasKeyToCanonical[item] && state.coursesByKey[state.aliasKeyToCanonical[item]]) {
+            } else if (
+                Object.hasOwn(state.aliasKeyToCanonical, item)
+                && Object.hasOwn(state.coursesByKey, state.aliasKeyToCanonical[item])
+                && state.coursesByKey[state.aliasKeyToCanonical[item]]
+            ) {
                 resolvedKey = state.aliasKeyToCanonical[item];
                 selectionChanged = true;
             } else {
@@ -242,7 +270,9 @@ async function loadCSV(forceRevalidate) {
             }
 
             if (resolvedKey) {
-                const normName = state.courseMetaByKey[resolvedKey]?.normName;
+                const normName = Object.hasOwn(state.courseMetaByKey, resolvedKey)
+                    ? state.courseMetaByKey[resolvedKey]?.normName
+                    : undefined;
                 if (normName && seenNormNames.has(normName)) {
                     selectionChanged = true;
                     continue;
@@ -250,14 +280,37 @@ async function loadCSV(forceRevalidate) {
                 if (normName) seenNormNames.add(normName);
                 migrated.add(resolvedKey);
 
-                if (state.pinnedSections[item]) {
-                    if (!nextPinned[resolvedKey]) nextPinned[resolvedKey] = state.pinnedSections[item];
-                    if (resolvedKey !== item) rulesChanged = true;
+                const resolvedSections = Object.hasOwn(state.coursesByKey, resolvedKey)
+                    ? (state.coursesByKey[resolvedKey] || [])
+                    : [];
+                const validSecIds = new Set(resolvedSections.map(getSectionId));
+
+                if (Object.hasOwn(state.pinnedSections, item) && state.pinnedSections[item]) {
+                    const pinId = state.pinnedSections[item];
+                    if (validSecIds.has(pinId)) {
+                        if (!Object.hasOwn(nextPinned, resolvedKey)) nextPinned[resolvedKey] = pinId;
+                        if (resolvedKey !== item) rulesChanged = true;
+                    } else {
+                        rulesChanged = true;
+                        staleRulesPruned = true;
+                    }
                 }
-                if (Array.isArray(state.excludedSections[item]) && state.excludedSections[item].length > 0) {
-                    const prevList = nextExcluded[resolvedKey] || [];
-                    nextExcluded[resolvedKey] = [...new Set([...prevList, ...state.excludedSections[item]])];
-                    if (resolvedKey !== item) rulesChanged = true;
+                if (
+                    Object.hasOwn(state.excludedSections, item)
+                    && Array.isArray(state.excludedSections[item])
+                    && state.excludedSections[item].length > 0
+                ) {
+                    const rawExc = state.excludedSections[item];
+                    const validExc = rawExc.filter(secId => validSecIds.has(secId));
+                    if (validExc.length !== rawExc.length) {
+                        rulesChanged = true;
+                        staleRulesPruned = true;
+                    }
+                    if (validExc.length > 0) {
+                        const prevList = Object.hasOwn(nextExcluded, resolvedKey) ? nextExcluded[resolvedKey] : [];
+                        nextExcluded[resolvedKey] = [...new Set([...prevList, ...validExc])];
+                        if (resolvedKey !== item) rulesChanged = true;
+                    }
                 }
             }
         }
@@ -271,12 +324,13 @@ async function loadCSV(forceRevalidate) {
         state.pinnedSections = nextPinned;
         state.excludedSections = nextExcluded;
 
+        const shouldSave = !state.loadedFromHash;
         if (selectionChanged) {
             resetResultsState();
-            saveSelectionsToStorage();
+            if (shouldSave) saveSelectionsToStorage();
             resetResultsToEmpty();
         } else {
-            if (rulesChanged) saveSelectionsToStorage();
+            if (rulesChanged && shouldSave) saveSelectionsToStorage();
             if (state.currentSchedules.length > 0 || state.lastConflictReason) {
                 state.resultsStale = true;
             }
@@ -291,20 +345,16 @@ async function loadCSV(forceRevalidate) {
         renderCourseList(document.getElementById('searchInput').value.trim());
         updateSelectedCountUI();
         renderSelectedPanel();
+        updateStaleResultsNotice();
+
+        if (staleRulesPruned) {
+            showToast('تمت إزالة بعض قواعد الشعب القديمة لأنها لم تعد متوفرة في البيانات المحدثة', 4500);
+        }
+        return true;
     } catch (err) {
-        if (err && err.name === 'AbortError') return;
+        if (err && err.name === 'AbortError') return false;
         console.error('Error loading CSV:', err);
-        state.allSections = [];
-        state.coursesByKey = {};
-        state.courseMetaByKey = {};
-        state.coursesByDept = {};
-        state.aliasKeyToCanonical = {};
-        const totalCoursesEl = document.getElementById('totalCoursesCount');
-        const totalSectionsEl = document.getElementById('totalSectionsCount');
-        const totalDeptsEl = document.getElementById('totalDeptsCount');
-        if (totalCoursesEl) totalCoursesEl.textContent = '--';
-        if (totalSectionsEl) totalSectionsEl.textContent = '--';
-        if (totalDeptsEl) totalDeptsEl.textContent = '--';
+        resetCatalogState();
         updateSelectedCountUI();
         renderSelectedPanel();
         courseList.innerHTML = `
@@ -312,6 +362,7 @@ async function loadCSV(forceRevalidate) {
                 تعذّر تحميل بيانات المواد.<br>
                 <span>الرجاء التحقق من توفر الدرجة العلمية لهذه الكلية والمحاولة لاحقاً.</span>
             </div>`;
+        return false;
     }
 }
 
@@ -320,8 +371,9 @@ function updateStats() {
     const visibleDepts = new Set();
     let totalSections = 0;
     visibleKeys.forEach(key => {
-        totalSections += (state.coursesByKey[key] || []).length;
-        const dept = state.courseMetaByKey[key]?.dept;
+        const secs = Object.hasOwn(state.coursesByKey, key) ? (state.coursesByKey[key] || []) : [];
+        totalSections += secs.length;
+        const dept = Object.hasOwn(state.courseMetaByKey, key) ? state.courseMetaByKey[key]?.dept : undefined;
         if (dept) visibleDepts.add(dept);
     });
     document.getElementById('totalCoursesCount').textContent = visibleKeys.length;
@@ -363,7 +415,27 @@ function updateDegreeAvailability() {
 
     const selectedOpt = degreeSelect.options[degreeSelect.selectedIndex];
     if (selectedOpt && selectedOpt.disabled) {
+        const disabledDegree = selectedOpt.value;
         degreeSelect.value = '';
+        if (srv === state.currentServer && state.currentDegree && state.currentDegree === disabledDegree) {
+            state.currentDegree = '';
+            if (state.csvAbortController) {
+                state.csvAbortController.abort();
+            }
+            resetCatalogState();
+            state.currentLastUpdate = null;
+            updateSelectedCountUI();
+            renderSelectedPanel();
+            loadBookmarksForCurrentScope();
+            renderBookmarksBar();
+            const courseList = document.getElementById('courseList');
+            if (courseList) {
+                courseList.innerHTML = `
+                    <div class="course-list-placeholder">
+                        الدرجة العلمية المختارة غير متوفرة لهذه الكلية. يرجى اختيار درجة علمية متاحة من الأعلى.
+                    </div>`;
+            }
+        }
     }
 
     if (btnLoadData) {
@@ -409,13 +481,17 @@ async function fetchLastUpdate(skipAutoReload = false) {
         if (fileTime) {
             if (!skipAutoReload && state.currentLastUpdate && state.currentLastUpdate !== fileTime) {
                 const hadVisibleResults = state.currentSchedules.length > 0 || Boolean(state.lastConflictReason);
-                await loadCSV(true);
+                const loadedOk = await loadCSV(true);
                 if (reqSeq !== state.lastUpdateSeq) return;
+                if (!loadedOk) return;
+                state.currentLastUpdate = fileTime;
+                showLastUpdate(fileTime);
                 showToast('تم تحديث بيانات المواد تلقائياً');
                 if (hadVisibleResults && state.selectedCourses.size > 0 && !state.workerBusy) {
                     state.resultsStale = true;
                     generateSchedules();
                 }
+                return;
             }
             state.currentLastUpdate = fileTime;
             showLastUpdate(fileTime);
@@ -431,7 +507,9 @@ async function fetchLastUpdate(skipAutoReload = false) {
 function getSelectedByNormName() {
     const map = new Map();
     state.selectedCourses.forEach(key => {
-        const normName = state.courseMetaByKey[key]?.normName;
+        const normName = Object.hasOwn(state.courseMetaByKey, key)
+            ? state.courseMetaByKey[key]?.normName
+            : undefined;
         if (normName && !map.has(normName)) {
             map.set(normName, key);
         }
@@ -440,11 +518,16 @@ function getSelectedByNormName() {
 }
 
 function findSelectedDuplicateByName(courseKey) {
-    const targetNorm = state.courseMetaByKey[courseKey]?.normName;
+    const targetNorm = Object.hasOwn(state.courseMetaByKey, courseKey)
+        ? state.courseMetaByKey[courseKey]?.normName
+        : undefined;
     if (!targetNorm) return null;
     for (const existingKey of state.selectedCourses) {
         if (existingKey === courseKey) continue;
-        if (state.courseMetaByKey[existingKey]?.normName === targetNorm) {
+        const existingNorm = Object.hasOwn(state.courseMetaByKey, existingKey)
+            ? state.courseMetaByKey[existingKey]?.normName
+            : undefined;
+        if (existingNorm === targetNorm) {
             return existingKey;
         }
     }
@@ -475,10 +558,11 @@ function renderCourseList(filter = '') {
     const fragment = document.createDocumentFragment();
 
     depts.forEach((dept, deptIdx) => {
-        let courseKeys = (state.coursesByDept[dept] || []).filter(courseMatchesSubCollege);
+        const deptKeys = Object.hasOwn(state.coursesByDept, dept) ? (state.coursesByDept[dept] || []) : [];
+        let courseKeys = deptKeys.filter(courseMatchesSubCollege);
         if (normFilter) {
             courseKeys = courseKeys.filter(key => {
-                const meta = state.courseMetaByKey[key];
+                const meta = Object.hasOwn(state.courseMetaByKey, key) ? state.courseMetaByKey[key] : null;
                 if (!meta) return false;
                 const codes = Array.isArray(meta.codes) && meta.codes.length > 0
                     ? meta.codes
@@ -523,8 +607,9 @@ function renderCourseList(filter = '') {
         levelCourses.id = panelId;
 
         courseKeys.forEach(key => {
-            const meta = state.courseMetaByKey[key];
-            const sections = state.coursesByKey[key] || [];
+            const meta = Object.hasOwn(state.courseMetaByKey, key) ? state.courseMetaByKey[key] : null;
+            if (!meta) return;
+            const sections = Object.hasOwn(state.coursesByKey, key) ? (state.coursesByKey[key] || []) : [];
             const openCount = sections.filter(s => !isClosedSection(s)).length;
             const isSelected = state.selectedCourses.has(key);
             const noOpen = state.userPrefs.openOnly && openCount === 0;
@@ -608,7 +693,9 @@ function syncAllCourseItemStates() {
     document.querySelectorAll('.course-item').forEach(node => {
         const key = node.dataset.courseKey;
         const isSelected = state.selectedCourses.has(key);
-        const normName = state.courseMetaByKey[key]?.normName;
+        const normName = Object.hasOwn(state.courseMetaByKey, key)
+            ? state.courseMetaByKey[key]?.normName
+            : undefined;
         const isDupSelected = Boolean(!isSelected && normName && selectedByNormName.has(normName));
         node.classList.toggle('selected', isSelected);
         node.classList.toggle('duplicate-selected', isDupSelected);
@@ -626,8 +713,8 @@ function toggleCourse(courseKey) {
     if (willSelect) {
         const existingKey = findSelectedDuplicateByName(courseKey);
         if (existingKey) {
-            const meta = state.courseMetaByKey[courseKey];
-            const existingMeta = state.courseMetaByKey[existingKey];
+            const meta = Object.hasOwn(state.courseMetaByKey, courseKey) ? state.courseMetaByKey[courseKey] : null;
+            const existingMeta = Object.hasOwn(state.courseMetaByKey, existingKey) ? state.courseMetaByKey[existingKey] : null;
             const courseName = meta?.name || courseKey;
             const existingCode = existingMeta?.code || existingKey;
             const deptNote = existingMeta?.dept && meta?.dept && existingMeta.dept !== meta.dept
@@ -642,12 +729,14 @@ function toggleCourse(courseKey) {
         delete state.pinnedSections[courseKey];
         delete state.excludedSections[courseKey];
     }
+    state.loadedFromHash = false;
     if (state.workerBusy) {
         stopScheduleWorker(true);
         resetResultsState();
         resetResultsToEmpty();
     } else {
         state.resultsStale = true;
+        updateStaleResultsNotice();
     }
     syncAllCourseItemStates();
     updateSelectedCountUI();
@@ -656,6 +745,7 @@ function toggleCourse(courseKey) {
 }
 
 function clearSelections() {
+    state.loadedFromHash = false;
     stopScheduleWorker();
     state.selectedCourses.clear();
     state.pinnedSections = {};
@@ -677,7 +767,7 @@ function renderSelectedPanel() {
     }
     container.innerHTML = '';
     [...state.selectedCourses].forEach(key => {
-        const meta = state.courseMetaByKey[key];
+        const meta = Object.hasOwn(state.courseMetaByKey, key) ? state.courseMetaByKey[key] : null;
         let label = key;
         if (meta) {
             const codeLabel = meta.codes && meta.codes.length > 1
@@ -692,16 +782,21 @@ function renderSelectedPanel() {
         }
         span.appendChild(document.createTextNode(label));
 
-        const hasPinned = Boolean(state.pinnedSections[key]);
-        const excCount = (state.excludedSections[key] || []).length;
+        const hasPinned = Object.hasOwn(state.pinnedSections, key) && Boolean(state.pinnedSections[key]);
+        const excCount = Object.hasOwn(state.excludedSections, key) && Array.isArray(state.excludedSections[key])
+            ? state.excludedSections[key].length
+            : 0;
+        const secs = Object.hasOwn(state.coursesByKey, key) ? state.coursesByKey[key] : null;
         const secBtn = document.createElement('button');
         secBtn.type = 'button';
         secBtn.className = 'selected-tag-sections' + (hasPinned || excCount > 0 ? ' has-rules' : '');
+        secBtn.dataset.courseKey = key;
         secBtn.textContent = hasPinned ? 'شعبة مثبتة' : (excCount > 0 ? `شعب (-${excCount})` : 'شعب');
-        secBtn.disabled = !(state.coursesByKey[key] && state.coursesByKey[key].length > 0);
+        secBtn.disabled = !(secs && secs.length > 0);
         secBtn.setAttribute('aria-label', `إدارة شعب ${label}`);
         secBtn.addEventListener('click', () => {
             openSectionsModal(key, () => {
+                state.loadedFromHash = false;
                 saveSelectionsToStorage();
                 renderSelectedPanel();
                 if (state.currentSchedules.length > 0 || state.lastConflictReason) {
@@ -723,6 +818,7 @@ function renderSelectedPanel() {
 }
 
 function removeCourse(key) {
+    state.loadedFromHash = false;
     state.selectedCourses.delete(key);
     delete state.pinnedSections[key];
     delete state.excludedSections[key];
@@ -732,6 +828,7 @@ function removeCourse(key) {
         resetResultsToEmpty();
     } else {
         state.resultsStale = true;
+        updateStaleResultsNotice();
     }
     updateSelectedCountUI();
     syncAllCourseItemStates();
@@ -792,8 +889,8 @@ function generateSchedules() {
     let errorCourseName = '';
 
     for (const courseKey of state.selectedCourses) {
-        const allSecs = state.coursesByKey[courseKey];
-        const meta = state.courseMetaByKey[courseKey];
+        const allSecs = Object.hasOwn(state.coursesByKey, courseKey) ? state.coursesByKey[courseKey] : null;
+        const meta = Object.hasOwn(state.courseMetaByKey, courseKey) ? state.courseMetaByKey[courseKey] : null;
         if (!allSecs || allSecs.length === 0) {
             errorCourseName = meta?.name || courseKey;
             break;
@@ -850,7 +947,7 @@ function generateSchedules() {
 
     try {
         if (!state.scheduleWorker && typeof Worker !== 'undefined') {
-            state.scheduleWorker = new Worker('./worker.js?v=10');
+            state.scheduleWorker = new Worker('./worker.js?v=11');
         }
         if (state.scheduleWorker) {
             state.scheduleWorker.onmessage = function (e) {
@@ -906,34 +1003,58 @@ document.addEventListener('DOMContentLoaded', () => {
     const maxEndSelect = document.getElementById('maxEndSelect');
     const btnShareLink = document.getElementById('btnShareLink');
 
-    if (state.currentServer && [...serverSelect.options].some(o => o.value === state.currentServer)) {
-        serverSelect.value = state.currentServer;
-    } else {
-        state.currentServer = '';
-    }
-    if (state.currentDegree && [...degreeSelect.options].some(o => o.value === state.currentDegree)) {
-        degreeSelect.value = state.currentDegree;
-    } else {
-        state.currentDegree = '';
-    }
-    if (sortModeSelect) sortModeSelect.value = state.userPrefs.sortMode;
-    if (openOnlyToggle) openOnlyToggle.checked = state.userPrefs.openOnly;
-    if (minStartSelect) {
-        minStartSelect.value = Number.isFinite(state.userPrefs.minStartMinutes) ? String(state.userPrefs.minStartMinutes) : '';
-    }
-    if (maxEndSelect) {
-        maxEndSelect.value = Number.isFinite(state.userPrefs.maxEndMinutes) ? String(state.userPrefs.maxEndMinutes) : '';
+    function syncControlsFromState() {
+        if (state.currentServer && [...serverSelect.options].some(o => o.value === state.currentServer)) {
+            serverSelect.value = state.currentServer;
+        } else {
+            state.currentServer = '';
+            serverSelect.value = '';
+        }
+        if (state.currentDegree && [...degreeSelect.options].some(o => o.value === state.currentDegree)) {
+            degreeSelect.value = state.currentDegree;
+        } else {
+            state.currentDegree = '';
+            degreeSelect.value = '';
+        }
+        if (sortModeSelect) sortModeSelect.value = state.userPrefs.sortMode;
+        if (openOnlyToggle) openOnlyToggle.checked = state.userPrefs.openOnly;
+        if (minStartSelect) {
+            const minStr = Number.isFinite(state.userPrefs.minStartMinutes) ? String(state.userPrefs.minStartMinutes) : '';
+            if (minStr && [...minStartSelect.options].some(o => o.value === minStr)) {
+                minStartSelect.value = minStr;
+            } else {
+                minStartSelect.value = '';
+                state.userPrefs.minStartMinutes = null;
+            }
+        }
+        if (maxEndSelect) {
+            const maxStr = Number.isFinite(state.userPrefs.maxEndMinutes) ? String(state.userPrefs.maxEndMinutes) : '';
+            if (maxStr && [...maxEndSelect.options].some(o => o.value === maxStr)) {
+                maxEndSelect.value = maxStr;
+            } else {
+                maxEndSelect.value = '';
+                state.userPrefs.maxEndMinutes = null;
+            }
+        }
+        if (subCollegeSelect) {
+            if (state.currentSubCollege && [...subCollegeSelect.options].some(o => o.value === state.currentSubCollege)) {
+                subCollegeSelect.value = state.currentSubCollege;
+            } else {
+                subCollegeSelect.value = '';
+            }
+        }
+        const excludedSet = new Set(state.userPrefs.excludedDays);
+        if (excludedDaysGroup) {
+            excludedDaysGroup.querySelectorAll('.day-toggle-btn').forEach(btn => {
+                const day = btn.dataset.day;
+                const active = excludedSet.has(day);
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            });
+        }
     }
 
-    const excludedSet = new Set(state.userPrefs.excludedDays);
-    if (excludedDaysGroup) {
-        excludedDaysGroup.querySelectorAll('.day-toggle-btn').forEach(btn => {
-            const day = btn.dataset.day;
-            const active = excludedSet.has(day);
-            btn.classList.toggle('active', active);
-            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        });
-    }
+    syncControlsFromState();
 
     function checkDropdowns(skipPreload = false) {
         if (serverSelect.value === 'center') {
@@ -957,6 +1078,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     subCollegeSelect.addEventListener('change', () => {
         if (state.currentServer === 'center' && serverSelect.value === 'center') {
+            state.loadedFromHash = false;
             state.currentSubCollege = subCollegeSelect.value;
             saveSelectionsToStorage();
             updateStats();
@@ -965,9 +1087,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     btnLoadData.addEventListener('click', () => {
+        state.loadedFromHash = false;
+        stopScheduleWorker(true);
         const switchingSource = state.currentServer !== serverSelect.value || state.currentDegree !== degreeSelect.value;
         if (switchingSource) {
-            stopScheduleWorker();
             state.currentLastUpdate = null;
             state.currentServer = serverSelect.value;
             state.currentDegree = degreeSelect.value;
@@ -993,7 +1116,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     function handlePrefsChange(sortOnly) {
+        state.loadedFromHash = false;
         saveSelectionsToStorage();
+        if (
+            !sortOnly
+            && Number.isFinite(state.userPrefs.minStartMinutes)
+            && Number.isFinite(state.userPrefs.maxEndMinutes)
+            && state.userPrefs.minStartMinutes >= state.userPrefs.maxEndMinutes
+        ) {
+            showToast('وقت البداية يجب أن يكون قبل وقت النهاية', 4500);
+        }
         if (!sortOnly) {
             renderCourseList(document.getElementById('searchInput').value.trim());
         }
@@ -1074,9 +1206,39 @@ document.addEventListener('DOMContentLoaded', () => {
         btnShareLink.addEventListener('click', copyShareUrl);
     }
 
+    window.addEventListener('hashchange', () => {
+        closeWinModal();
+        stopScheduleWorker(true);
+        resetResultsState();
+        resetResultsToEmpty();
+        resetCatalogState();
+        state.currentLastUpdate = null;
+        const parsed = parseStateFromHash();
+        if (!parsed) {
+            state.selectedCourses.clear();
+            state.pinnedSections = {};
+            state.excludedSections = {};
+            restoreSelectionsFromStorage();
+        }
+        syncControlsFromState();
+        checkDropdowns(Boolean(state.currentServer === 'center' && state.currentDegree));
+        loadBookmarksForCurrentScope();
+        renderBookmarksBar();
+        updateSelectedCountUI();
+        renderSelectedPanel();
+        fetchLastUpdate(true);
+        loadCSV(true);
+        if (state.loadedFromHash && state.selectedCourses.size > 0 && (!state.currentServer || !state.currentDegree)) {
+            showToast('الرابط يحتوي على مواد بدون تحديد الكلية أو الدرجة العلمية', 4500);
+        }
+    });
+
     updateSelectedCountUI();
     renderSelectedPanel();
     renderBookmarksBar();
+    if (state.loadedFromHash && state.selectedCourses.size > 0 && (!state.currentServer || !state.currentDegree)) {
+        showToast('الرابط يحتوي على مواد بدون تحديد الكلية أو الدرجة العلمية', 4500);
+    }
     fetchLastUpdate();
     loadCSV(true);
 

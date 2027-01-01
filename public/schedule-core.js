@@ -33,12 +33,12 @@
 
     function normalizeAr(s) {
         return String(s == null ? '' : s)
-            .replace(/\s+/g, ' ')
             .replace(/[ـ]/g, '')
             .replace(/[\u064B-\u065F\u0670]/g, '')
             .replace(/[أإآ]/g, 'ا')
             .replace(/ة/g, 'ه')
             .replace(/ى/g, 'ي')
+            .replace(/\s+/g, ' ')
             .trim();
     }
 
@@ -61,7 +61,7 @@
             .filter(t => t !== '' && !/^null$/i.test(t));
         const hasPhysicalRoom = roomTokens.some(t => !ONLINE_WORD_RE.test(t) && !t.includes('عن بعد'));
 
-        if (hasBlendedWord || (hasOnlineRoom && hasPhysicalRoom)) return 'blended';
+        if (hasBlendedWord || (hasPhysicalRoom && (hasOnlineRoom || hasOnlineText))) return 'blended';
         if (hasOnlineRoom || hasOnlineText) return 'online';
         return 'onsite';
     }
@@ -135,6 +135,10 @@
             return { start: 0, end: 0 };
         }
 
+        if (h1 === 7 && h2 === 7 && m1 === m2 && mode === 'online') {
+            return { start: 0, end: 0 };
+        }
+
         let sh;
         if (h1 >= 13 || h1 === 0) sh = h1;
         else if (h1 >= 1 && h1 <= 6) sh = h1 + 12;
@@ -143,12 +147,13 @@
 
         let eh;
         if (h2 >= 13 || h2 === 0 || (h1 === 0 && h2 >= 1 && h2 <= 7)) eh = h2;
+        else if (h1 === 7 && h2 === 7 && m2 > m1) eh = sh;
         else if (h2 >= 1 && h2 <= 7) eh = h2 + 12;
         else eh = h2;
 
         const s = sh * 60 + m1;
-        let e = eh * 60 + m2;
-        if (s === e && h1 !== 7) return { start: 0, end: 0 };
+        let e = (h2 === 0 && m2 === 0 && s > 0) ? 24 * 60 : (eh * 60 + m2);
+        if (s === e && (h1 !== 7 || mode === 'online')) return { start: 0, end: 0 };
         if (s >= e && h2 >= 1 && h2 <= 11 && (eh + 12) <= 23) {
             eh += 12;
             e = eh * 60 + m2;
@@ -161,15 +166,26 @@
         const mode = getSectionMode(section);
         const timeStr = String(section['الاوقات'] || '');
         const rawSlots = parseMultiSlots(timeStr);
-        const slotModes = String(section['نمط الاوقات'] || '')
+        const rawTimeBlocks = timeStr.split('||').map(t => t.trim());
+        const rawSlotModes = String(section['نمط الاوقات'] || '')
             .split('||')
-            .map(m => m.trim().toLowerCase())
-            .filter(Boolean);
+            .map(m => m.trim().toLowerCase());
+        const nonEmptyTimeBlocks = rawTimeBlocks.filter(Boolean);
+        const nonEmptySlotModes = rawSlotModes.filter(Boolean);
+
+        let timeBlocks;
+        let slotModes;
+        if (rawTimeBlocks.some(b => !b) && nonEmptySlotModes.length === nonEmptyTimeBlocks.length) {
+            timeBlocks = nonEmptyTimeBlocks;
+            slotModes = nonEmptySlotModes;
+        } else {
+            timeBlocks = rawTimeBlocks;
+            slotModes = rawSlotModes;
+        }
 
         section._mode = mode;
         section._rawSlots = rawSlots;
 
-        const timeBlocks = timeStr.split('||');
         const parsedItems = [];
 
         for (let blockIdx = 0; blockIdx < timeBlocks.length; blockIdx++) {
@@ -196,12 +212,18 @@
             }
         }
 
-        if (mode === 'blended' && slotModes.length === 0 && parsedItems.length > 0) {
-            const hasDaytime = parsedItems.some(item => item.slot.start < 17 * 60);
-            const hasEvening = parsedItems.some(item => item.slot.start >= 17 * 60);
+        if (mode === 'blended' && nonEmptySlotModes.length === 0 && parsedItems.length > 0) {
+            const isEveningSeven = item => {
+                const [h1, m1] = String(item.rawStart || '').split(':').map(Number);
+                const [h2, m2] = String(item.rawEnd || '').split(':').map(Number);
+                return h1 === 7 && h2 >= 7 && h2 <= 10 && !(h2 === 7 && m2 === m1);
+            };
+            const isEveningItem = item => item.slot.start >= 17 * 60 || isEveningSeven(item);
+            const hasDaytime = parsedItems.some(item => item.slot.start >= 8 * 60 && item.slot.start < 17 * 60);
+            const hasEvening = parsedItems.some(isEveningItem);
             if (hasDaytime && hasEvening) {
                 for (const item of parsedItems) {
-                    if (item.slot.start >= 17 * 60) {
+                    if (isEveningItem(item)) {
                         item.slot.isOnline = true;
                         const reparsed = parseSlotPairMinutes(item.rawStart, item.rawEnd, 'online');
                         if (reparsed.start < reparsed.end && reparsed.end <= 24 * 60) {
@@ -319,10 +341,12 @@
             });
         }
 
+        const hasSlots = weightSum > 0;
         return {
             earliest: earliest === Infinity ? 0 : earliest,
             latest: latest === -Infinity ? 0 : latest,
-            avgStart: weightSum > 0 ? Math.round(startSum / weightSum) : 0
+            avgStart: hasSlots ? Math.round(startSum / weightSum) : 0,
+            hasSlots
         };
     }
 
@@ -330,25 +354,29 @@
         const mode = sortMode || 'balanced';
         const days = countDays(schedule);
         const breaks = countBreakMinutes(schedule);
-        const { earliest, latest, avgStart } = getTimeBounds(schedule);
+        const { earliest, latest, avgStart, hasSlots } = getTimeBounds(schedule);
+
+        const effEarliest = hasSlots ? earliest : (mode === 'morning' ? 24 * 60 : 0);
+        const effLatest = hasSlots ? latest : (mode === 'morning' ? 24 * 60 : 0);
+        const effAvgStart = hasSlots ? avgStart : (mode === 'morning' ? 24 * 60 : 0);
 
         let total;
         switch (mode) {
             case 'fewest_days':
-                total = days * 100000 + breaks * 10 + latest;
+                total = days * 100000 + breaks * 10 + effLatest;
                 break;
             case 'least_breaks':
-                total = breaks * 100000 + days * 2000 + latest;
+                total = breaks * 100000 + days * 2000 + effLatest;
                 break;
             case 'morning':
-                total = latest * 1000 + avgStart * 100 + days * 50 + breaks;
+                total = effLatest * 1000 + effAvgStart * 100 + days * 50 + breaks;
                 break;
             case 'afternoon':
-                total = (24 * 60 - earliest) * 1000 + (24 * 60 - avgStart) * 100 + days * 50 + breaks;
+                total = (24 * 60 - effEarliest) * 1000 + (24 * 60 - effAvgStart) * 100 + days * 50 + breaks;
                 break;
             case 'balanced':
             default:
-                total = days * 1200 + breaks * 10 + Math.round(avgStart / 10);
+                total = days * 1200 + breaks * 10 + Math.round(effAvgStart / 10);
                 break;
         }
 
@@ -423,9 +451,11 @@
         const filteredOutCourses = [];
 
         for (const secs of coursesSections) {
-            const prepared = (secs || []).map(sec => (
-                Array.isArray(sec._parsedSlots) ? sec : parseSectionSlots(sec)
-            ));
+            const prepared = (Array.isArray(secs) ? secs : [])
+                .filter(sec => sec && typeof sec === 'object')
+                .map(sec => (
+                    Array.isArray(sec._parsedSlots) ? sec : parseSectionSlots(sec)
+                ));
             const courseKey = prepared[0]?._courseKey || (prepared[0] ? getCourseKey(prepared[0]) : '');
             const courseOpts = {
                 ...opts,
@@ -478,22 +508,31 @@
             };
         });
 
+        let nodesVisited = 0;
+        let stoppedEarly = false;
+        const startTime = Date.now();
+
         const incompatiblePairs = [];
         const incompatiblePairTuples = [];
-        for (let i = 0; i < dedupedCourses.length; i++) {
+        for (let i = 0; i < dedupedCourses.length && !stoppedEarly; i++) {
             if (dedupedCourses[i].hasUnscheduled) continue;
-            for (let j = i + 1; j < dedupedCourses.length; j++) {
+            for (let j = i + 1; j < dedupedCourses.length && !stoppedEarly; j++) {
                 if (dedupedCourses[j].hasUnscheduled) continue;
                 let canCoexist = false;
                 for (const secA of dedupedCourses[i].sections) {
                     for (const secB of dedupedCourses[j].sections) {
+                        if (++nodesVisited > maxEvaluations || ((nodesVisited & 1023) === 0 && (Date.now() - startTime) >= timeLimitMs)) {
+                            stoppedEarly = true;
+                            break;
+                        }
                         if (!checkConflict(secA, secB)) {
                             canCoexist = true;
                             break;
                         }
                     }
-                    if (canCoexist) break;
+                    if (canCoexist || stoppedEarly) break;
                 }
+                if (stoppedEarly) break;
                 if (!canCoexist) {
                     const n1 = ordered[i][0]._courseName || ordered[i][0]['اسم المادة'];
                     const n2 = ordered[j][0]._courseName || ordered[j][0]['اسم المادة'];
@@ -501,6 +540,20 @@
                     incompatiblePairTuples.push([n1, n2]);
                 }
             }
+        }
+
+        if (stoppedEarly) {
+            return {
+                scoredSchedules: [],
+                validSchedules: [],
+                totalFound: 0,
+                wasCapped: true,
+                stoppedEarly: true,
+                incompatiblePairs: [],
+                incompatiblePairTuples: [],
+                conflictReason: 'timeout',
+                filteredOutCourses: []
+            };
         }
 
         if (incompatiblePairs.length > 0) {
@@ -519,9 +572,23 @@
 
         const topK = [];
         let totalFound = 0;
-        let nodesVisited = 0;
-        let stoppedEarly = false;
-        const startTime = Date.now();
+        const slotSigCache = new WeakMap();
+
+        function getSolverSlotSig(section) {
+            if (slotSigCache.has(section)) return slotSigCache.get(section);
+            const slots = section._parsedSlots || [];
+            const sig = slots.length === 0
+                ? ''
+                : slots
+                    .map(s => {
+                        const m = typeof s.dayMask === 'number' ? s.dayMask : computeDayMask(s.days);
+                        return `${m}:${s.start}-${s.end}:${s.isOnline ? 1 : 0}`;
+                    })
+                    .sort()
+                    .join('|');
+            slotSigCache.set(section, sig);
+            return sig;
+        }
 
         function insertTopK(entry) {
             // Binary insertion keeping topK sorted ascending by score.total
@@ -547,7 +614,10 @@
                 }
                 return;
             }
+            const failedConflictSigs = new Set();
             for (const section of ordered[idx]) {
+                const sig = getSolverSlotSig(section);
+                if (sig && failedConflictSigs.has(sig)) continue;
                 if (++nodesVisited > maxEvaluations || ((nodesVisited & 1023) === 0 && (Date.now() - startTime) >= timeLimitMs)) {
                     stoppedEarly = true;
                     return;
@@ -564,6 +634,8 @@
                     backtrack(idx + 1, current);
                     current.pop();
                     if (stoppedEarly) return;
+                } else if (sig) {
+                    failedConflictSigs.add(sig);
                 }
             }
         }
@@ -622,7 +694,7 @@
                 const sortedDays = [...(slot.days || [])].sort(
                     (a, b) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b)
                 );
-                return `${sortedDays.join('')}:${slot.start}-${slot.end}`;
+                return `${sortedDays.join('')}:${slot.start}-${slot.end}:${slot.isOnline ? 'ON' : 'OS'}`;
             }).sort().join('|');
         } else {
             slotsSig = String(section['الاوقات'] || '').replace(/\s+/g, ' ').trim();
@@ -718,12 +790,22 @@
             });
             for (const [baseId, list] of byBaseId.entries()) {
                 if (list.length <= 1) continue;
-                const variants = list.map(sec => `${normalizeAr(sec['القاعات'])}|${normalizeAr(sec['المحاضرين'])}`);
-                if (new Set(variants).size > 1) {
-                    list.forEach((sec, idx) => {
-                        sec._sectionId = `${baseId}|${variants[idx]}`;
-                    });
-                }
+                const variants = list.map(sec => {
+                    const status = isClosedSection(sec) ? 'closed' : 'open';
+                    const slotModes = String(sec['نمط الاوقات'] || '').trim().toLowerCase();
+                    return `${normalizeAr(sec['القاعات'])}|${normalizeAr(sec['المحاضرين'])}|${status}|${slotModes}`;
+                });
+                const hasMultipleVariants = new Set(variants).size > 1;
+                const countsByVariant = new Map();
+                variants.forEach(v => countsByVariant.set(v, (countsByVariant.get(v) || 0) + 1));
+                const seenCount = new Map();
+                list.forEach((sec, idx) => {
+                    const v = variants[idx];
+                    const ordinal = (seenCount.get(v) || 0) + 1;
+                    seenCount.set(v, ordinal);
+                    const base = hasMultipleVariants ? `${baseId}|${v}` : baseId;
+                    sec._sectionId = countsByVariant.get(v) > 1 ? `${base}#${ordinal}` : base;
+                });
             }
 
             coursesByKey[canonicalKey] = canonical.sections;

@@ -64,12 +64,12 @@ export function renderBookmarksBar() {
     const bar = document.getElementById('bookmarksBar');
     if (!bar) return;
     if (state.savedSchedules.length === 0) {
-        bar.style.display = 'none';
+        bar.classList.add('is-hidden');
         bar.innerHTML = '';
         return;
     }
 
-    bar.style.display = 'flex';
+    bar.classList.remove('is-hidden');
     bar.innerHTML = `
         <div class="bookmarks-bar-info">
             <span class="bookmarks-star">★</span>
@@ -104,7 +104,7 @@ export function openCompareModal() {
 
     let isFirstRender = true;
 
-    const renderCompare = () => {
+    const renderCompare = (nextFocusIndex = null) => {
         if (state.savedSchedules.length === 0) {
             closeWinModal();
             return;
@@ -121,7 +121,9 @@ export function openCompareModal() {
                 ? `${formatMinutes12(earliest)} – ${formatMinutes12(latest)}`
                 : '—';
 
-            const secsHtml = (item.sections || []).map(s => `
+            const secsHtml = (item.sections || [])
+                .filter(s => s && typeof s === 'object' && !Array.isArray(s))
+                .map(s => `
                 <div class="compare-sec-item">
                     <div class="compare-sec-name">${esc(s.name)} <span class="section-course-code">${esc(s.code)}</span></div>
                     <div class="compare-sec-meta">شعبة ${esc(s.secNo)} • ${esc(s.times || 'غير محدد')}</div>
@@ -160,13 +162,14 @@ export function openCompareModal() {
                     </div>
                 </div>
             </div>`;
-        root.style.display = 'block';
+        root.classList.remove('is-hidden');
 
         root.querySelectorAll('.win-modal-close').forEach(b => b.addEventListener('click', closeWinModal));
         root.querySelector('.win-modal-backdrop').addEventListener('click', e => {
             if (e.target === e.currentTarget) closeWinModal();
         });
-        root.querySelectorAll('.compare-remove-btn').forEach(btn => {
+        const removeBtns = [...root.querySelectorAll('.compare-remove-btn')];
+        removeBtns.forEach((btn, btnIdx) => {
             btn.addEventListener('click', () => {
                 const fp = btn.dataset.fp;
                 const prev = state.savedSchedules;
@@ -183,12 +186,22 @@ export function openCompareModal() {
                     }
                 });
                 renderBookmarksBar();
-                renderCompare();
+                renderCompare(btnIdx);
             });
         });
 
         activateWinModal(root, { focusFirst: isFirstRender });
         isFirstRender = false;
+
+        if (nextFocusIndex !== null) {
+            const remainingBtns = [...root.querySelectorAll('.compare-remove-btn')];
+            if (remainingBtns.length > 0) {
+                const targetIdx = Math.min(nextFocusIndex, remainingBtns.length - 1);
+                remainingBtns[targetIdx].focus();
+            } else {
+                root.querySelector('.win-modal-close')?.focus();
+            }
+        }
     };
 
     renderCompare();

@@ -4,7 +4,7 @@
   "description": "University Schedule Planner for Balqa Applied University",
   "main": "server.js",
   "engines": {
-    "node": ">=20.3.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "start": "node server.js",

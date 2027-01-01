@@ -58,6 +58,7 @@ export const state = {
     currentSubCollege: '',
     availableFiles: new Set(),
     currentLastUpdate: null,
+    loadedFromHash: false,
     userPrefs: {
         sortMode: 'balanced',
         openOnly: true,
@@ -104,13 +105,17 @@ export function loadBookmarksForCurrentScope() {
             state.savedSchedules = [];
             return;
         }
-        const list = parsed[scope];
+        const list = Object.hasOwn(parsed, scope) ? parsed[scope] : null;
         if (!Array.isArray(list)) {
             state.savedSchedules = [];
             return;
         }
         state.savedSchedules = list
-            .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+            .filter(item => item
+                && typeof item === 'object'
+                && !Array.isArray(item)
+                && typeof item.fingerprint === 'string'
+                && item.fingerprint.trim().length > 0)
             .map(item => ({
                 ...item,
                 credits: Number.isFinite(Number(item?.credits)) ? Number(item.credits) : 0,
@@ -120,7 +125,9 @@ export function loadBookmarksForCurrentScope() {
                     earliest: Number.isFinite(Number(item?.score?.earliest)) ? Number(item.score.earliest) : 0,
                     latest: Number.isFinite(Number(item?.score?.latest)) ? Number(item.score.latest) : 0
                 },
-                sections: Array.isArray(item.sections) ? item.sections : []
+                sections: Array.isArray(item.sections)
+                    ? item.sections.filter(s => s && typeof s === 'object' && !Array.isArray(s))
+                    : []
             }));
     } catch (_) {
         state.savedSchedules = [];
@@ -185,7 +192,15 @@ function clampMinutes(val) {
     return Number.isFinite(val) && val >= 0 && val <= 1440 ? val : null;
 }
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_KEYS = new Set([
+    '__proto__',
+    'constructor',
+    'prototype',
+    'hasOwnProperty',
+    'toString',
+    'valueOf',
+    'isPrototypeOf'
+]);
 
 function createDefaultPrefs() {
     return {
@@ -226,10 +241,17 @@ function sanitizeExcludedSections(obj) {
 
 export function parseStateFromHash() {
     const hash = window.location.hash || '';
-    if (!hash.startsWith('#') || hash.length <= 1) return false;
+    if (!hash.startsWith('#') || hash.length <= 1) {
+        state.loadedFromHash = false;
+        return false;
+    }
     const params = new URLSearchParams(hash.slice(1));
-    if (!params.has('s') && !params.has('c')) return false;
+    if (!params.has('s') && !params.has('c')) {
+        state.loadedFromHash = false;
+        return false;
+    }
 
+    state.loadedFromHash = true;
     state.currentServer = '';
     state.currentDegree = '';
     state.currentSubCollege = '';
@@ -238,34 +260,42 @@ export function parseStateFromHash() {
     state.excludedSections = {};
     state.userPrefs = createDefaultPrefs();
 
-    if (params.has('s')) state.currentServer = params.get('s') || '';
-    if (params.has('d')) state.currentDegree = params.get('d') || '';
-    if (params.has('sc')) state.currentSubCollege = params.get('sc') || '';
+    if (params.has('s')) state.currentServer = (params.get('s') || '').trim();
+    if (params.has('d')) state.currentDegree = (params.get('d') || '').trim();
+    if (params.has('sc')) state.currentSubCollege = (params.get('sc') || '').trim();
 
     if (params.has('c')) {
         state.selectedCourses.clear();
         const rawCourses = (params.get('c') || '').split(',').map(s => s.trim()).filter(Boolean);
-        rawCourses.forEach(c => state.selectedCourses.add(c));
+        rawCourses.forEach(c => {
+            if (!FORBIDDEN_KEYS.has(c)) state.selectedCourses.add(c);
+        });
     }
 
     if (params.has('sm')) {
-        const sm = params.get('sm');
+        const sm = (params.get('sm') || '').trim();
         if (VALID_SORT_MODES.has(sm)) state.userPrefs.sortMode = sm;
     }
     if (params.has('oo')) {
-        state.userPrefs.openOnly = params.get('oo') !== '0';
+        state.userPrefs.openOnly = (params.get('oo') || '').trim() !== '0';
     }
     if (params.has('ed')) {
-        const ed = (params.get('ed') || '').split(',').filter(d => VALID_DAYS.has(d));
+        const ed = (params.get('ed') || '').split(',').map(d => d.trim()).filter(d => VALID_DAYS.has(d));
         state.userPrefs.excludedDays = [...new Set(ed)];
     }
     if (params.has('min')) {
-        const minVal = Number.parseInt(params.get('min'), 10);
-        state.userPrefs.minStartMinutes = clampMinutes(minVal);
+        const rawMin = (params.get('min') || '').trim();
+        if (/^\d+$/.test(rawMin)) {
+            const minVal = Number.parseInt(rawMin, 10);
+            state.userPrefs.minStartMinutes = clampMinutes(minVal);
+        }
     }
     if (params.has('max')) {
-        const maxVal = Number.parseInt(params.get('max'), 10);
-        state.userPrefs.maxEndMinutes = clampMinutes(maxVal);
+        const rawMax = (params.get('max') || '').trim();
+        if (/^\d+$/.test(rawMax)) {
+            const maxVal = Number.parseInt(rawMax, 10);
+            state.userPrefs.maxEndMinutes = clampMinutes(maxVal);
+        }
     }
     if (params.has('pin')) {
         try {
@@ -344,7 +374,12 @@ export function restoreSelectionsFromStorage() {
             const arr = JSON.parse(saved);
             if (Array.isArray(arr)) {
                 arr.forEach(item => {
-                    if (typeof item === 'string' && item.trim()) state.selectedCourses.add(item);
+                    if (typeof item === 'string') {
+                        const trimmed = item.trim();
+                        if (trimmed && !FORBIDDEN_KEYS.has(trimmed)) {
+                            state.selectedCourses.add(trimmed);
+                        }
+                    }
                 });
             }
         }
@@ -391,6 +426,7 @@ export function restoreSelectionsFromStorage() {
         try { localStorage.removeItem(SECTION_RULES_KEY); } catch (_) { }
     }
 
+    state.loadedFromHash = false;
     parseStateFromHash();
     loadBookmarksForCurrentScope();
 }

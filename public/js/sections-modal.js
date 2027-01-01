@@ -5,6 +5,7 @@ const { getSectionId, getSectionMode, isClosedSection } = window.ScheduleCore;
 
 let activeKeyDownHandler = null;
 let previousFocusedElement = null;
+let activeModalCourseKey = null;
 const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function getFocusableElements(container) {
@@ -69,27 +70,53 @@ export function closeWinModal() {
     const root = document.getElementById('winModalRoot');
     if (root) {
         root.innerHTML = '';
-        root.style.display = 'none';
+        root.classList.add('is-hidden');
     }
     const toRestore = previousFocusedElement;
+    const fallbackCourseKey = activeModalCourseKey;
     previousFocusedElement = null;
+    activeModalCourseKey = null;
     if (toRestore && toRestore.isConnected && typeof toRestore.focus === 'function') {
         toRestore.focus();
+    } else if (fallbackCourseKey !== null) {
+        const fallbackBtn = [...document.querySelectorAll('.selected-tag-sections')]
+            .find(el => el.dataset.courseKey === fallbackCourseKey && !el.disabled);
+        if (fallbackBtn && typeof fallbackBtn.focus === 'function') {
+            fallbackBtn.focus();
+        }
     }
 }
 
 export function openSectionsModal(courseKey, onRulesChanged) {
     const root = document.getElementById('winModalRoot');
     if (!root) return;
-    const meta = state.courseMetaByKey[courseKey];
-    const sections = state.coursesByKey[courseKey] || [];
+    const meta = Object.hasOwn(state.courseMetaByKey, courseKey) ? state.courseMetaByKey[courseKey] : null;
+    const sections = Object.hasOwn(state.coursesByKey, courseKey) ? (state.coursesByKey[courseKey] || []) : [];
     if (!meta || sections.length === 0) return;
 
+    activeModalCourseKey = courseKey;
     let isFirstRender = true;
 
     const renderModalBody = (refocusInfo = null) => {
-        const pinnedId = state.pinnedSections[courseKey] || '';
-        const excludedSet = new Set(state.excludedSections[courseKey] || []);
+        const pinnedId = Object.hasOwn(state.pinnedSections, courseKey) ? (state.pinnedSections[courseKey] || '') : '';
+        const excludedList = Object.hasOwn(state.excludedSections, courseKey) && Array.isArray(state.excludedSections[courseKey])
+            ? state.excludedSections[courseKey]
+            : [];
+        const excludedSet = new Set(excludedList);
+        const pinnedSec = pinnedId ? sections.find(sec => getSectionId(sec) === pinnedId) : null;
+        const pinnedIsClosed = Boolean(pinnedSec && isClosedSection(pinnedSec));
+        const hasClosedSection = sections.some(isClosedSection);
+        const allExcluded = sections.length > 0 && sections.every(sec => excludedSet.has(getSectionId(sec)));
+
+        const warningsHtml = [];
+        if (allExcluded) {
+            warningsHtml.push('<div class="sec-modal-warning" role="alert">تنبيه: تم استبعاد جميع شعب هذه المادة — لن تظهر أي جداول حتى تعيد تفعيل شعبة واحدة على الأقل.</div>');
+        }
+        if (state.userPrefs.openOnly && pinnedIsClosed) {
+            warningsHtml.push('<div class="sec-modal-warning" role="alert">تنبيه: فلتر «الشعب المتاحة فقط» مفعّل — تثبيت شعبة مغلقة سيمنع ظهور جداول ما لم تعطل الفلتر.</div>');
+        } else if (state.userPrefs.openOnly && hasClosedSection) {
+            warningsHtml.push('<div class="sec-modal-warning" role="status">ملاحظة: فلتر «الشعب المتاحة فقط» مفعّل — تثبيت شعبة مغلقة سيمنع ظهور جداول ما لم تعطل الفلتر.</div>');
+        }
 
         const rowsHtml = sections.map(sec => {
             const secId = getSectionId(sec);
@@ -115,9 +142,9 @@ export function openSectionsModal(courseKey, onRulesChanged) {
                         </div>
                     </div>
                     <div class="sec-modal-actions" role="group" aria-label="حالة الشعبة">
-                        <button type="button" class="win-btn sec-rule-btn ${isPinned ? 'active-pin' : ''}" data-action="pin">تثبيت</button>
-                        <button type="button" class="win-btn sec-rule-btn ${isExcluded ? 'active-exc' : ''}" data-action="exclude">استبعاد</button>
-                        <button type="button" class="win-btn sec-rule-btn ${!isPinned && !isExcluded ? 'active-def' : ''}" data-action="default">عادي</button>
+                        <button type="button" class="win-btn sec-rule-btn ${isPinned ? 'active-pin' : ''}" data-action="pin" aria-pressed="${isPinned ? 'true' : 'false'}">تثبيت</button>
+                        <button type="button" class="win-btn sec-rule-btn ${isExcluded ? 'active-exc' : ''}" data-action="exclude" aria-pressed="${isExcluded ? 'true' : 'false'}">استبعاد</button>
+                        <button type="button" class="win-btn sec-rule-btn ${!isPinned && !isExcluded ? 'active-def' : ''}" data-action="default" aria-pressed="${!isPinned && !isExcluded ? 'true' : 'false'}">عادي</button>
                     </div>
                 </div>`;
         }).join('');
@@ -133,6 +160,7 @@ export function openSectionsModal(courseKey, onRulesChanged) {
                     </div>
                     <div class="win-modal-body">
                         <p class="sec-modal-hint">يمكنك تثبيت شعبة واحدة مفضلة أو استبعاد شعب معينة قبل توليد الجداول.</p>
+                        ${warningsHtml.join('')}
                         <div class="sec-modal-list">${rowsHtml}</div>
                     </div>
                     <div class="win-modal-footer">
@@ -142,7 +170,7 @@ export function openSectionsModal(courseKey, onRulesChanged) {
                 </div>
             </div>`;
 
-        root.style.display = 'block';
+        root.classList.remove('is-hidden');
 
         root.querySelectorAll('.win-modal-close').forEach(btn => {
             btn.addEventListener('click', closeWinModal);
@@ -168,17 +196,20 @@ export function openSectionsModal(courseKey, onRulesChanged) {
                 const action = btn.dataset.action;
                 if (!secId) return;
 
-                const curExcluded = new Set(state.excludedSections[courseKey] || []);
+                const curList = Object.hasOwn(state.excludedSections, courseKey) && Array.isArray(state.excludedSections[courseKey])
+                    ? state.excludedSections[courseKey]
+                    : [];
+                const curExcluded = new Set(curList);
                 if (action === 'pin') {
                     state.pinnedSections[courseKey] = secId;
                     curExcluded.delete(secId);
                 } else if (action === 'exclude') {
-                    if (state.pinnedSections[courseKey] === secId) {
+                    if (Object.hasOwn(state.pinnedSections, courseKey) && state.pinnedSections[courseKey] === secId) {
                         delete state.pinnedSections[courseKey];
                     }
                     curExcluded.add(secId);
                 } else {
-                    if (state.pinnedSections[courseKey] === secId) {
+                    if (Object.hasOwn(state.pinnedSections, courseKey) && state.pinnedSections[courseKey] === secId) {
                         delete state.pinnedSections[courseKey];
                     }
                     curExcluded.delete(secId);

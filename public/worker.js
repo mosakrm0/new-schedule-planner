@@ -18,7 +18,7 @@ self.onunhandledrejection = function (e) {
 };
 
 try {
-    importScripts('./schedule-core.js?v=10');
+    importScripts('./schedule-core.js?v=11');
 } catch (err) {
     initError = (err && err.message) ? err.message : 'Failed to load schedule-core.js';
     self.postMessage({ requestId: null, error: initError });
@@ -32,10 +32,10 @@ self.onmessage = function (e) {
             throw new Error(initError || 'ScheduleCore failed to initialize');
         }
         const result = self.ScheduleCore.solveSchedules(coursesSections, options);
-        self.postMessage({ requestId, result });
+        self.postMessage({ requestId: currentRequestId, result });
     } catch (err) {
         self.postMessage({
-            requestId,
+            requestId: currentRequestId,
             error: (err && err.message) ? err.message : 'Worker execution failed'
         });
     } finally {

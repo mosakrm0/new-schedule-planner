@@ -7,6 +7,14 @@ export async function exportSchedule(cardElement, rank, btnElement) {
     }
 
     const isMobile = window.innerWidth <= 760;
+    const calPanel = cardElement.querySelector('.calendar-panel');
+    const isCalendarVisible = Boolean(calPanel && calPanel.style.display !== 'none');
+    const calGrid = isCalendarVisible ? calPanel.querySelector('.calendar-grid') : null;
+    const calExceedsCard = Boolean(calGrid && calGrid.scrollWidth > cardElement.clientWidth);
+    const needsWideExport = isMobile || calExceedsCard;
+    const exportWidth = needsWideExport
+        ? Math.max(1024, calGrid ? calGrid.scrollWidth + 60 : 1024)
+        : document.documentElement.offsetWidth;
     const exportId = `exp-${rank}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     try {
@@ -18,17 +26,17 @@ export async function exportSchedule(cardElement, rank, btnElement) {
             scale: window.devicePixelRatio > 1 ? 2 : 1.5,
             useCORS: true,
             backgroundColor: '#fffcec',
-            windowWidth: isMobile ? 1024 : document.documentElement.offsetWidth,
-            width: isMobile ? 1024 : undefined,
+            windowWidth: exportWidth,
+            width: needsWideExport ? exportWidth : undefined,
             onclone(clonedDoc) {
                 const clonedCard = clonedDoc.querySelector(`[data-export-target="${exportId}"]`);
                 if (!clonedCard) return;
                 clonedCard.classList.add('open');
                 const clonedScroll = clonedCard.querySelector('.calendar-scroll-wrap');
                 if (clonedScroll) clonedScroll.style.overflowX = 'visible';
-                if (isMobile) {
-                    clonedCard.style.width = '1024px';
-                    clonedCard.style.maxWidth = '1024px';
+                if (needsWideExport) {
+                    clonedCard.style.width = `${exportWidth}px`;
+                    clonedCard.style.maxWidth = `${exportWidth}px`;
                 }
             }
         });

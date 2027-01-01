@@ -12,7 +12,7 @@ A web application for **Balqa Applied University (BAU)** students to build confl
 - **Frontend:** Vanilla HTML/CSS/JS + Web Workers + `PapaParse` + `html2canvas`
 - **Data Source:** Balqa Applied University RMI endpoints (12 campuses/colleges × 2 degree levels)
 - **Storage:** CSV datasets in `public/data/*.csv` + `public/data/metadata.json`
-- **Deployment:** Multi-stage `node:20-alpine` Docker image
+- **Deployment:** Multi-stage `node:22-alpine` Docker image
 
 ---
 
@@ -35,6 +35,7 @@ A web application for **Balqa Applied University (BAU)** students to build confl
 ├── tests/
 │   ├── scraper-utils.test.js # Unit tests for scraper utilities
 │   ├── schedule-core.test.js # Unit tests for schedule solver & conflict detection
+│   ├── worker.test.js        # Unit tests for Web Worker scheduling protocol
 │   ├── csv-invariants.test.js # Invariant checks across bundled CSV datasets
 │   └── server.test.js        # HTTP route, rate-limit, & scraper resilience tests
 ├── Dockerfile                # Multi-stage Alpine production image
@@ -81,4 +82,9 @@ npm start    # Starts Express server on PORT (default 3000)
 ```bash
 docker build -t bau-schedule-planner .
 docker run -p 3000:3000 -v bau-data:/data -e DATA_DIR=/data bau-schedule-planner
+```
+
+If bind-mounting a root-owned host directory to `DATA_DIR`, pass `--user 0` so the entrypoint can create/seed/chown the directory and then drop privileges to `appuser`:
+```bash
+docker run --user 0 -p 3000:3000 -v /path/to/host/data:/data -e DATA_DIR=/data bau-schedule-planner
 ```

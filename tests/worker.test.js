@@ -32,9 +32,9 @@ function createWorkerSandbox({ failImportScripts = false } = {}) {
     return { self: selfObj, posted, importedUrls };
 }
 
-test('worker.js loads schedule-core.js?v=10, solves schedules, and echoes requestId', () => {
+test('worker.js loads schedule-core.js?v=11, solves schedules, and echoes requestId', () => {
     const { self, posted, importedUrls } = createWorkerSandbox();
-    assert.deepEqual(importedUrls, ['./schedule-core.js?v=10']);
+    assert.deepEqual(importedUrls, ['./schedule-core.js?v=11']);
     assert.equal(posted.length, 0);
 
     const coursesSections = [
@@ -59,7 +59,7 @@ test('worker.js loads schedule-core.js?v=10, solves schedules, and echoes reques
 
 test('worker.js reports importScripts initialization failures and rejects subsequent messages with requestId', () => {
     const { self, posted, importedUrls } = createWorkerSandbox({ failImportScripts: true });
-    assert.deepEqual(importedUrls, ['./schedule-core.js?v=10']);
+    assert.deepEqual(importedUrls, ['./schedule-core.js?v=11']);
     assert.equal(posted.length, 1);
     assert.deepEqual(posted[0], {
         requestId: null,
@@ -107,5 +107,34 @@ test('worker.js catches runtime solve errors, echoes requestId, and resets curre
     assert.deepEqual(posted[1], {
         requestId: null,
         error: 'Late error'
+    });
+});
+
+test('R2-032: worker.js normalizes omitted requestId to null on both success and error responses', () => {
+    const { self, posted } = createWorkerSandbox();
+
+    self.onmessage({
+        data: {
+            coursesSections: [],
+            options: {}
+        }
+    });
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].requestId, null);
+    assert.equal(posted[0].error, undefined);
+
+    self.ScheduleCore.solveSchedules = () => {
+        throw new Error('Boom');
+    };
+    self.onmessage({
+        data: {
+            coursesSections: [[]],
+            options: {}
+        }
+    });
+    assert.equal(posted.length, 2);
+    assert.deepEqual(posted[1], {
+        requestId: null,
+        error: 'Boom'
     });
 });

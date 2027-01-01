@@ -1,6 +1,7 @@
 import { state, ITEMS_PER_PAGE } from './state.js';
 import {
     esc,
+    announceStatus,
     formatMinutes12,
     formatBreakMinutes,
     formatTimeSlotsHTML,
@@ -21,8 +22,27 @@ const {
     isClosedSection
 } = window.ScheduleCore;
 
+export function updateStaleResultsNotice() {
+    const resultsArea = document.getElementById('resultsArea');
+    if (!resultsArea) return;
+    const existing = resultsArea.querySelector('.stale-results-notice');
+    const hasResults = state.currentSchedules.length > 0 || Boolean(state.lastConflictReason);
+    if (state.resultsStale && hasResults) {
+        if (!existing) {
+            const notice = document.createElement('div');
+            notice.className = 'stale-results-notice';
+            notice.setAttribute('role', 'status');
+            notice.textContent = 'تم تعديل المواد المختارة — اضغط «توليد الجداول» لتحديث النتائج';
+            resultsArea.prepend(notice);
+        }
+    } else if (existing) {
+        existing.remove();
+    }
+}
+
 export function resetResultsToEmpty() {
     state.resultsStale = false;
+    announceStatus('');
     document.getElementById('resultsArea').innerHTML = `
         <div class="empty-state" id="emptyState">
             <div class="empty-icon">
@@ -97,6 +117,7 @@ export function renderResults() {
                 <p>${esc(headline)}</p>
                 ${conflictHtml}
             </div>`;
+        announceStatus(`لا يوجد جداول متاحة. ${headline}`);
         return;
     }
 
@@ -114,10 +135,14 @@ export function renderResults() {
     const countText = state.lastWasCapped
         ? `عرض أفضل <strong>${scored.length}</strong> من أصل <strong>${state.lastTotalFound}${plusSuffix}</strong> جدول`
         : `تم العثور على <strong>${scored.length}</strong> جدول`;
+    const countPlain = state.lastWasCapped
+        ? `عرض أفضل ${scored.length} من أصل ${state.lastTotalFound}${plusSuffix} جدول`
+        : `تم العثور على ${scored.length} جدول`;
     header.innerHTML = `
         <h2 class="results-title">الجداول المقترحة</h2>
         <div class="results-count" role="status" aria-live="polite">${countText}</div>`;
     wrapper.appendChild(header);
+    announceStatus(countPlain);
 
     if (
         state.currentServer === 'center'
@@ -215,7 +240,9 @@ export function renderResults() {
             const closedBadge = closed ? '<span class="mode-badge closed">مغلقة</span>' : '';
             const courseName = cleanCourseName(getCourseName(section) || String(section['اسم المادة'] || '').trim());
             const courseCode = getCourseCode(section);
-            const meta = section._courseKey ? state.courseMetaByKey[section._courseKey] : null;
+            const meta = (section._courseKey && Object.hasOwn(state.courseMetaByKey, section._courseKey))
+                ? state.courseMetaByKey[section._courseKey]
+                : null;
             let codeBadgeHtml = '';
             if (meta?.codes && meta.codes.length > 1) {
                 const codeText = `${meta.code} (+${meta.codes.length - 1})`;
@@ -321,4 +348,5 @@ export function renderResults() {
 
     resultsArea.innerHTML = '';
     resultsArea.appendChild(wrapper);
+    updateStaleResultsNotice();
 }

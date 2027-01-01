@@ -24,7 +24,18 @@ const {
     writeMetadataAtomic,
     _setMetadataPathForTests
 } = require('../server');
-const { getCachedMetadata, setCachedMetadata, normalizeMetadata } = require('../lib/metadata');
+const { getCachedMetadata, setCachedMetadata, normalizeMetadata, renameWithRetry } = require('../lib/metadata');
+
+function rawGet(port, reqPath) {
+    return new Promise((resolve, reject) => {
+        const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method: 'GET' }, res => {
+            res.resume();
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+}
 
 let server;
 let baseUrl;
@@ -372,4 +383,264 @@ test('QA-029: uppercase static asset extensions receive cache header and invalid
     );
     assert.equal(child.status, 1);
     assert.match(child.stderr, /Invalid PORT/);
+});
+
+test('R2-001 & R2-003: encoded/obfuscated /data and .tmp paths are blocked while /DATA routes normally', async () => {
+    const { port } = server.address();
+    fs.writeFileSync(path.join(tmpDataDir, 'casecheck.csv'), '\uFEFFcol1\nval1\n', 'utf8');
+
+    const blockedPaths = [
+        '/%64ata/casecheck.csv',
+        '/%64%61%74%61/center_3.csv',
+        '//data/casecheck.csv',
+        '/data%2fcasecheck.csv',
+        '/data/test.csv%2etmp',
+        '/data/test.csv.tm%70',
+        '/data/test.csv.tmp.',
+        '/data/test.csv.tmp%20',
+        '/data/test.csv.tmp/foo'
+    ];
+    for (const p of blockedPaths) {
+        const res = await rawGet(port, p);
+        assert.equal(res.status, 404, `Expected 404 for ${p}, got ${res.status}`);
+    }
+
+    const badEncoding = await rawGet(port, '/data/%E0%A4%A');
+    assert.equal(badEncoding.status, 400);
+
+    const upperOk = await rawGet(port, '/DATA/casecheck.csv');
+    assert.equal(upperOk.status, 200);
+    assert.ok(upperOk.headers['ratelimit'] || upperOk.headers['ratelimit-limit']);
+
+    // Bundled public/data file must still not fall through under /DATA
+    const upperMissing = await rawGet(port, '/DATA/center_3.csv');
+    assert.equal(upperMissing.status, 404);
+});
+
+test('R2-024: sendRMI fails fast on HTTP 3xx redirects without retrying', async () => {
+    let hits = 0;
+    const mockSrv = http.createServer((req, res) => {
+        hits++;
+        res.writeHead(302, { Location: 'http://127.0.0.1:1/never' });
+        res.end('redirecting');
+    });
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    const { port } = mockSrv.address();
+    try {
+        await assert.rejects(
+            () => sendRMI(`http://127.0.0.1:${port}/rmi`, { method: 'getColleges' }, 2),
+            err => err.status === 302 && /redirect/i.test(err.message)
+        );
+        assert.equal(hits, 1);
+    } finally {
+        await new Promise(resolve => mockSrv.close(resolve));
+    }
+});
+
+test('R2-025: scrapeServer with customDataDir isolates metadata.json and warns on page cap overflow', async () => {
+    const globalMetaBefore = { lastUpdate: '2026-06-03T00:00:00.000Z', files: { existing_3: '2026-06-03T00:00:00.000Z' } };
+    _setMetadataPathForTests(tmpMetaPath);
+    await writeMetadataAtomic(globalMetaBefore);
+
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bau-isolated-meta-'));
+    const controller = new AbortController();
+    const warnings = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(' '));
+
+    const mockSrv = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+            const params = new URLSearchParams(body);
+            const method = params.get('method');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            if (method === 'getColleges') {
+                res.end(JSON.stringify([{ id: 1, name: 'كلية الهندسة' }]));
+            } else if (method === 'getDepartments') {
+                res.end(JSON.stringify([{ id: 10, name: 'الحاسوب' }]));
+            } else if (method === 'getCoursesPagesCount') {
+                res.end(params.get('param0') === '3' ? '250' : '0');
+            } else if (method === 'getCourses') {
+                controller.abort();
+                res.end('[]');
+            } else {
+                res.end('[]');
+            }
+        });
+    });
+
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    const { port } = mockSrv.address();
+    try {
+        const res = await scrapeServer(
+            { key: 'captest', name: 'Cap Test', url: `http://127.0.0.1:${port}/rmi` },
+            { lastUpdate: null, files: {} },
+            controller.signal,
+            isolatedDir
+        );
+        assert.equal(res.hadFailures, true);
+        assert.ok(warnings.some(w => w.includes('MAX_PAGES_PER_DEPT')), `Expected cap warning, got: ${warnings.join('; ')}`);
+    } finally {
+        console.warn = origWarn;
+        await new Promise(resolve => mockSrv.close(resolve));
+    }
+
+    // Now test isolated metadata write (no abort, 1 page)
+    const mockSrv2 = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+            const params = new URLSearchParams(body);
+            const method = params.get('method');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            if (method === 'getColleges') {
+                res.end(JSON.stringify([{ id: 1, name: 'كلية الهندسة' }]));
+            } else if (method === 'getDepartments') {
+                res.end(JSON.stringify([{ id: 10, name: 'الحاسوب' }]));
+            } else if (method === 'getCoursesPagesCount') {
+                res.end(params.get('param0') === '3' ? '1' : '0');
+            } else if (method === 'getCourses') {
+                res.end(JSON.stringify([{
+                    no: '101', name: 'مادة', hours: '3', sectionNo: '1',
+                    times: 'ح 08:00 09:00', lecturers: 'د. علي', rooms: 'قاعة 1', status: 1, remarks: ''
+                }]));
+            } else {
+                res.end('[]');
+            }
+        });
+    });
+
+    await new Promise(resolve => mockSrv2.listen(0, '127.0.0.1', resolve));
+    const port2 = mockSrv2.address().port;
+    try {
+        const res2 = await scrapeServer(
+            { key: 'isotest', name: 'Iso Test', url: `http://127.0.0.1:${port2}/rmi` },
+            { lastUpdate: null, files: {} },
+            null,
+            isolatedDir
+        );
+        assert.equal(res2.wroteAny, true);
+        const isolatedMeta = JSON.parse(fs.readFileSync(path.join(isolatedDir, 'metadata.json'), 'utf8'));
+        assert.ok(isolatedMeta.files.isotest_3);
+
+        const globalMetaAfter = JSON.parse(fs.readFileSync(tmpMetaPath, 'utf8'));
+        assert.deepEqual(globalMetaAfter, globalMetaBefore);
+        assert.deepEqual(getCachedMetadata(), globalMetaBefore);
+    } finally {
+        await new Promise(resolve => mockSrv2.close(resolve));
+        fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+});
+
+test('R2-025: renameWithRetry retries transient EPERM/EBUSY errors', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bau-rename-retry-'));
+    const src = path.join(dir, 'a.tmp');
+    const dest = path.join(dir, 'a.txt');
+    fs.writeFileSync(src, 'ok', 'utf8');
+
+    const origRename = fs.promises.rename;
+    let attempts = 0;
+    fs.promises.rename = async (s, d) => {
+        attempts++;
+        if (attempts === 1) {
+            const err = new Error('busy');
+            err.code = 'EBUSY';
+            throw err;
+        }
+        return origRename(s, d);
+    };
+    try {
+        await renameWithRetry(src, dest, 2, 5);
+        assert.equal(attempts, 2);
+        assert.equal(fs.readFileSync(dest, 'utf8'), 'ok');
+    } finally {
+        fs.promises.rename = origRename;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('R2-026: normalizeMetadata validates field types and writeMetadataAtomic clones state before calling updater', async () => {
+    assert.deepEqual(
+        normalizeMetadata({ lastUpdate: 12345, files: { ok: '2026-01-01', bad: 999, badObj: {} } }),
+        { lastUpdate: null, files: { ok: '2026-01-01' } }
+    );
+
+    _setMetadataPathForTests(tmpMetaPath);
+    const initial = { lastUpdate: '2026-06-04T00:00:00.000Z', files: { base_3: '2026-06-04T00:00:00.000Z' } };
+    await writeMetadataAtomic(initial);
+
+    await assert.rejects(() => writeMetadataAtomic(cur => {
+        cur.files.mutated = 'should-not-persist';
+        cur.lastUpdate = 'mutated';
+        throw new Error('updater failed');
+    }));
+
+    assert.deepEqual(getCachedMetadata(), initial);
+    assert.deepEqual(JSON.parse(fs.readFileSync(tmpMetaPath, 'utf8')), initial);
+});
+
+test('R2-027 & R2-028: PORT trimming/range validation, TRUST_PROXY warning, and error handler status clamping', async () => {
+    const outOfRange = spawnSync(
+        process.execPath,
+        ['-e', "require('./server').startServer()"],
+        {
+            cwd: path.join(__dirname, '..'),
+            env: { ...process.env, PORT: '70000', DISABLE_SCRAPER: 'true' },
+            encoding: 'utf8'
+        }
+    );
+    assert.equal(outOfRange.status, 1);
+    assert.match(outOfRange.stderr, /Invalid PORT/);
+
+    // PORT=' 0 ' logs the actual bound ephemeral port (not 0) and TRUST_PROXY='bogus' warns
+    const boundCheck = spawnSync(
+        process.execPath,
+        ['-e', "const s = require('./server').startServer(); s.on('listening', () => { const p = s.address().port; s.close(() => process.exit(p > 0 ? 0 : 2)); });"],
+        {
+            cwd: path.join(__dirname, '..'),
+            env: { ...process.env, PORT: ' 0 ', TRUST_PROXY: 'bogus', DISABLE_SCRAPER: 'true' },
+            encoding: 'utf8'
+        }
+    );
+    assert.equal(boundCheck.status, 0, boundCheck.stderr);
+    assert.match(boundCheck.stderr, /Unrecognized TRUST_PROXY/);
+    assert.match(boundCheck.stdout, /Server running -> 0\.0\.0\.0:[1-9]\d*/);
+
+    // Error handler clamps invalid status to 500 and hides 500 message in production
+    const errChild = spawnSync(
+        process.execPath,
+        ['-e', `
+            const http = require('node:http');
+            const { app } = require('./server');
+            const handler = app.router.stack.at(-1).handle;
+            const makeRes = () => ({
+                headersSent: false,
+                statusCode: 0,
+                body: null,
+                status(c) { this.statusCode = c; return this; },
+                json(b) { this.body = b; return this; }
+            });
+            const r1 = makeRes();
+            handler({ status: 999, message: 'secret-detail' }, {}, r1, () => {});
+            const r2 = makeRes();
+            handler({ status: 400, message: 'bad-input' }, {}, r2, () => {});
+            const r3 = makeRes();
+            handler({ status: 418, message: '' }, {}, r3, () => {});
+            console.log(JSON.stringify({ r1, r2, r3 }));
+        `],
+        {
+            cwd: path.join(__dirname, '..'),
+            env: { ...process.env, NODE_ENV: 'production', DISABLE_SCRAPER: 'true' },
+            encoding: 'utf8'
+        }
+    );
+    assert.equal(errChild.status, 0, errChild.stderr);
+    const parsed = JSON.parse(errChild.stdout.trim());
+    assert.equal(parsed.r1.statusCode, 500);
+    assert.equal(parsed.r1.body.error, 'Internal Server Error');
+    assert.equal(parsed.r2.statusCode, 400);
+    assert.equal(parsed.r2.body.error, 'bad-input');
+    assert.equal(parsed.r3.statusCode, 418);
+    assert.equal(parsed.r3.body.error, 'Bad Request');
 });

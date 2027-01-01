@@ -23,6 +23,7 @@ const {
 const {
     isScraperRunning,
     abortScraper,
+    waitForActiveScrape,
     readResponseTextWithLimit,
     sendRMI,
     scrapeServer,
@@ -33,7 +34,8 @@ const {
 loadAllowlistedEnv();
 
 const app = express();
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'public', 'data');
+const configuredDataDir = (process.env.DATA_DIR || '').trim();
+const DATA_DIR = configuredDataDir || path.join(__dirname, 'public', 'data');
 initMetadataPath(path.join(DATA_DIR, 'metadata.json'));
 loadMetadataSync();
 
@@ -52,6 +54,8 @@ if (trustProxyEnv === 'true') {
     app.set('trust proxy', Number.parseInt(trustProxyEnv, 10));
 } else if (trustProxyEnv === '' && isManagedProxyEnv) {
     app.set('trust proxy', 1);
+} else if (trustProxyEnv !== '' && trustProxyEnv !== 'false' && trustProxyEnv !== '0') {
+    console.warn(`[Server] Unrecognized TRUST_PROXY value "${process.env.TRUST_PROXY}"; ignoring.`);
 }
 
 const enableHstsUpgrade = (process.env.ENABLE_HSTS_UPGRADE || '').trim().toLowerCase() === 'true';
@@ -88,9 +92,20 @@ const dataLimiter = rateLimit({
     legacyHeaders: false
 });
 
-// Block direct access to temporary atomic-write files
+// Block encoded/obfuscated paths targeting /data or temporary atomic-write files
 app.use((req, res, next) => {
-    if (req.path.toLowerCase().endsWith('.tmp')) {
+    let decodedPath;
+    try {
+        decodedPath = decodeURIComponent(req.path);
+    } catch {
+        return res.status(400).end();
+    }
+    const lowerDecoded = decodedPath.toLowerCase();
+    const trimmedDecoded = lowerDecoded.replace(/[\s.]+$/, '');
+    if (trimmedDecoded.endsWith('.tmp') || /\.tmp[\s.]*\//.test(lowerDecoded)) {
+        return res.status(404).end();
+    }
+    if (/^\/+data(\/|$)/i.test(decodedPath) && !/^\/data(\/|$)/i.test(req.path)) {
         return res.status(404).end();
     }
     next();
@@ -98,7 +113,7 @@ app.use((req, res, next) => {
 
 app.use('/data', dataLimiter);
 
-if (process.env.DATA_DIR) {
+if (configuredDataDir) {
     app.use('/data', express.static(DATA_DIR, {
         maxAge: '5m',
         etag: true,
@@ -112,6 +127,17 @@ if (process.env.DATA_DIR) {
     }));
     // Prevent falling through to stale bundled public/data when DATA_DIR is configured
     app.use('/data', (req, res) => res.status(404).end());
+    // Defense-in-depth guard right before express.static('public')
+    app.use((req, res, next) => {
+        try {
+            if (/^\/+data(\/|$)/i.test(decodeURIComponent(req.path))) {
+                return res.status(404).end();
+            }
+        } catch {
+            return res.status(400).end();
+        }
+        next();
+    });
 }
 
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -162,10 +188,13 @@ app.get('/health', (req, res) => {
 app.use((err, req, res, next) => {
     console.error('[Server] Unhandled error:', err);
     if (res.headersSent) return next(err);
-    const status = typeof err?.status === 'number' ? err.status : 500;
-    res.status(status).json({
-        error: process.env.NODE_ENV === 'production' ? 'Internal Server Error' : (err?.message || 'Internal Server Error')
-    });
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599
+        ? err.status
+        : 500;
+    const message = status >= 500
+        ? (process.env.NODE_ENV === 'production' ? 'Internal Server Error' : (err?.message || 'Internal Server Error'))
+        : (typeof err?.message === 'string' && err.message ? err.message : 'Bad Request');
+    res.status(status).json({ error: message });
 });
 
 let startupTimer = null;
@@ -183,7 +212,9 @@ function shutdown(signal) {
     abortScraper();
 
     const finish = () => {
-        waitForMetadataWrites().finally(() => process.exit(0));
+        waitForActiveScrape(2500)
+            .then(() => waitForMetadataWrites())
+            .finally(() => process.exit(0));
     };
 
     if (httpServer) {
@@ -202,20 +233,27 @@ function startServer() {
         scrapeInterval = setInterval(() => maybeRunScraperJob(DATA_DIR), SCRAPE_CHECK_MS);
     }
     let PORT = 3000;
-    if (process.env.PORT !== undefined && process.env.PORT !== '') {
-        const portStr = String(process.env.PORT).trim();
-        if (!/^\d+$/.test(portStr)) {
+    const rawPort = process.env.PORT === undefined ? '' : String(process.env.PORT).trim();
+    if (rawPort !== '') {
+        if (!/^\d+$/.test(rawPort)) {
             console.error(`[Server] Invalid PORT "${process.env.PORT}": must be an integer between 0 and 65535.`);
             process.exit(1);
         }
-        const parsedPort = Number(portStr);
+        const parsedPort = Number(rawPort);
         if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
             console.error(`[Server] Invalid PORT "${process.env.PORT}": must be an integer between 0 and 65535.`);
             process.exit(1);
         }
         PORT = parsedPort;
     }
-    httpServer = app.listen(PORT, () => console.log(`Server running -> 0.0.0.0:${PORT}`));
+    httpServer = app.listen(PORT, () => {
+        const addr = httpServer.address();
+        const boundPort = (addr && typeof addr === 'object' && addr.port !== undefined) ? addr.port : PORT;
+        console.log(`Server running -> 0.0.0.0:${boundPort}`);
+    });
+    httpServer.keepAliveTimeout = 65000;
+    httpServer.headersTimeout = 66000;
+    httpServer.requestTimeout = 30000;
 
     httpServer.on('error', err => {
         console.error('[Server] Listen error:', err);

@@ -194,3 +194,75 @@ test('QA-005: processScrapedRows maps per-|| room modes before cleanRoomField co
     assert.equal(out[0]['نمط الاوقات'], 'onsite || online');
     assert.equal(out[1]['نمط الاوقات'], 'onsite || onsite');
 });
+
+test('R2-023: sanitizeCsvCell handles leading whitespace before formulas, maxLen with prefix, and surrogate pairs', () => {
+    assert.equal(sanitizeCsvCell(' =CMD()'), "' =CMD()");
+    assert.equal(sanitizeCsvCell('  +123'), "'  +123");
+    assert.equal(sanitizeCsvCell('\t@SUM(A1)'), "'\t@SUM(A1)");
+    assert.equal(sanitizeCsvCell(' -SUM(A1)'), "' -SUM(A1)");
+    assert.equal(sanitizeCsvCell('\r=CMD()'), "' =CMD()");
+    assert.equal(sanitizeCsvCell('-5'), '-5');
+    assert.equal(sanitizeCsvCell(' -5'), ' -5');
+
+    assert.equal(sanitizeCsvCell('=ABCD', 5), "'=ABC");
+    assert.equal(sanitizeCsvCell('=ABCD', 5).length, 5);
+    assert.equal(sanitizeCsvCell('=A', 1), "'");
+    assert.equal(sanitizeCsvCell('=A', 0), '');
+    assert.equal(sanitizeCsvCell('=A😀', 4), "'=A");
+    assert.equal(sanitizeCsvCell('A😀B', 2), 'A');
+});
+
+test('R2-023: processScrapedRows preserves <br> and empty middle room slots for per-slot mode alignment', () => {
+    const out = processScrapedRows([
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: [
+                '022001123',
+                'مادة مدمجة',
+                '3',
+                '1',
+                'ح 08:00 09:00 || ن 10:00 11:00 || ر 05:00 07:00',
+                'د. رائد',
+                '6ج || || ONLINE',
+                'متاحة',
+                ''
+            ]
+        },
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: [
+                '022001124',
+                'مادة مدمجة 2',
+                '3',
+                '1',
+                'ح 08:00 09:00 || ن 10:00 11:00 || ر 05:00 07:00',
+                'د. رائد',
+                '6ج<br><br>ONLINE',
+                'متاحة',
+                ''
+            ]
+        },
+        {
+            dept: 'العلوم التربوية',
+            college: 'كلية الأميرة عالية',
+            row: [
+                '022001125',
+                'مادة مدمجة 3',
+                '3',
+                '1',
+                'ح 08:00 09:00 || ر 05:00 07:00',
+                'د. رائد',
+                '6ج<br>ONLINE',
+                'متاحة',
+                ''
+            ]
+        }
+    ], { includeGraduationProjects: false });
+
+    assert.equal(out.length, 3);
+    assert.equal(out[0]['نمط الاوقات'], 'onsite || onsite || online');
+    assert.equal(out[1]['نمط الاوقات'], 'onsite || onsite || online');
+    assert.equal(out[2]['نمط الاوقات'], 'onsite || online');
+});
